@@ -1,0 +1,16 @@
+LÁ NO PET - BANHETERIA
+
+Nome......: Lá no Pet - Banheteria
+Endereço..: Avenida dos Ingás, 298 - Polvilho, Portal Ipês III, Cajamar - SP, 07791-280
+WhatsApp..: (11) 96020-0886
+Instagram.: @lanopetbanheteria
+Avaliação.: 5,0 no Google (10 avaliações)
+
+Imagens: pasta img/ (logo e fotos).
+
+CONFIRMAR COM O CLIENTE
+  - Dias e horários (o site agenda seg-sáb, 08h às 17h: BASE_TIMES e WORKING_WEEKDAYS no script.js)
+  - Se o (11) 96020-0886 atende WhatsApp
+  - Lista de serviços e preços (hoje "sob consulta")
+  - Logo original em alta resolução
+  - Autorização para usar as fotos

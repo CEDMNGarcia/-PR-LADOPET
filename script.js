@@ -399,7 +399,13 @@ async function createBooking({ serviceId, dogId, date, time }) {
     DB.cache[DB_KEYS.bookings].push(booking);
     DB.cache[DB_KEYS.bookings + '_persisted'] = DB.cache[DB_KEYS.bookings].slice();
     return { ok: true, booking };
-  } catch (e) { console.error(e); return { ok: false, error: e.message === 'SLOT_TAKEN' ? 'Este horário acabou de ficar indisponível. Escolha outro.' : 'Não foi possível salvar o agendamento no Firebase. Tente novamente.' }; }
+  } catch (e) {
+    console.error('Falha ao criar agendamento no Firestore:', e);
+    if (e.message === 'SLOT_TAKEN') return { ok: false, error: 'Este horário acabou de ficar indisponível. Escolha outro.' };
+    if (e.code === 'permission-denied') return { ok: false, error: 'O Firebase bloqueou a gravação (permission-denied). Publique as regras de firestore.rules no Console Firebase.' };
+    if (e.code === 'failed-precondition') return { ok: false, error: 'O Firestore ainda não está pronto. Confira se o banco foi criado no Firebase Console.' };
+    return { ok: false, error: `Falha ao salvar no Firebase${e.code ? ` (${e.code})` : ''}. ${e.message || 'Confira a conexão e as regras do Firestore.'}` };
+  }
 }
 
 async function cancelBooking(bookingId, motivo) {
@@ -1043,6 +1049,7 @@ const Booking = {
     confirmBtn.disabled = false;
     confirmBtn.textContent = 'Confirmar agendamento';
     showSuccess(result.booking);
+    if (!GoogleAgenda.ativa()) showToast('Salvo no site. A Agenda Google e o e-mail do dono ainda não estão configurados.');
     Calendar.refresh();
     this.reset();
   },

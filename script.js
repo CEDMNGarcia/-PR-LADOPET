@@ -250,13 +250,23 @@ async function loginWithGoogle() {
     provider.setCustomParameters({ prompt: 'select_account' });
     const result = await firebaseAuth.signInWithPopup(provider);
     activeFirebaseUser = result.user;
-    await DB.load();
-    if (!DB.list(DB_KEYS.users).length) {
-      const profile = { id: result.user.uid, name: result.user.displayName || result.user.email.split('@')[0], email: result.user.email, phone: '', provider: 'google', photo: result.user.photoURL || '', createdAt: new Date().toISOString() };
-      await firestore.collection('usuarios').doc(profile.id).set({ name: profile.name, email: profile.email, phone: '', provider: 'google', photo: profile.photo, createdAt: profile.createdAt });
+    const profile = { id: result.user.uid, name: result.user.displayName || result.user.email.split('@')[0], email: result.user.email, phone: '', provider: 'google', photo: result.user.photoURL || '', createdAt: new Date().toISOString() };
+    let firestoreWarning = false;
+    try {
+      const profileRef = firestore.collection('usuarios').doc(profile.id);
+      const profileSnapshot = await profileRef.get();
+      if (profileSnapshot.exists) Object.assign(profile, profileSnapshot.data());
+      else await profileRef.set({ name: profile.name, email: profile.email, phone: '', provider: 'google', photo: profile.photo, createdAt: profile.createdAt });
       await DB.load();
+    } catch (dbError) {
+      console.error('Login Google concluído; falha ao carregar dados do Firestore.', dbError);
+      firestoreWarning = true;
+      DB.cache[DB_KEYS.users] = [profile];
+      DB.cache[DB_KEYS.dogs] = [];
+      DB.cache[DB_KEYS.bookings] = [];
+      firestoreReady = false;
     }
-    return { ok: true, user: getCurrentUser() };
+    return { ok: true, user: getCurrentUser() || profile, firestoreWarning };
   } catch (e) { return { ok: false, error: firebaseAuthMessage(e) }; }
 }
 
@@ -285,6 +295,7 @@ const GoogleLogin = {
       closeAllModals();
       showToast(`Bem-vindo(a), ${result.user.name.split(' ')[0]}! 🐾`);
       onAuthChanged();
+      if (result.firestoreWarning) showToast('Login feito, mas os dados não carregaram. Confira se o Firestore e as regras foram publicados.');
       if (!result.user.phone) {
         showToast('Dica: complete seu WhatsApp em "Minha conta" para agilizar o contato.');
       }

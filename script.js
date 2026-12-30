@@ -82,7 +82,7 @@ let firestoreReady = false;
    ------------------------------------------------------------ */
 const AGENDA = {
   modo: 'google',
-  appsScriptUrl: 'https://script.google.com/macros/s/AKfycbx30oLu-f5uv3u8sYV2L_A1TbV-Paxtf6dBYm1p15soG30wmDrOkUxn9HG0yJWkzSEk_Q/exec',
+  appsScriptUrl: 'https://script.google.com/macros/s/AKfycbydUkOQX9j5kqm2c7Gf00AQzSWiuSjXmsSROQA02UcsVCJIYGfXgvQ-joPkR3t_q02c/exec',
   timezone: 'America/Sao_Paulo',
   slotMinutos: 60,               // duração usada para detectar conflito de horário
   cacheSegundos: 60,             // por quanto tempo guardar a resposta do Google (sessão)

@@ -994,8 +994,6 @@ const Booking = {
         if (g && g.ok && g.eventId) {
           await patchBooking(result.booking.id, { gcalEventId: g.eventId });
           result.booking.gcalEventId = g.eventId;
-          if (g.email === 'erro') showToast(`Evento criado, mas o e-mail falhou: ${g.emailErro || 'confira as permissões do Apps Script.'}`);
-          else if (g.email !== 'enviado') showToast('Evento criado, mas o e-mail do dono não foi enviado. Confira OWNER_EMAIL no Apps Script.');
         } else if (g && /ocupad/i.test(g.error || '')) {
           await removeBooking(result.booking.id); // desfaz: o Google recusou o horário
           this.setBusyCacheDirty();
@@ -1015,7 +1013,7 @@ const Booking = {
     confirmBtn.disabled = false;
     confirmBtn.textContent = 'Confirmar agendamento';
     showSuccess(result.booking);
-    if (!GoogleAgenda.ativa()) showToast('Salvo no site. A Agenda Google e o e-mail do dono ainda não estão configurados.');
+    if (!GoogleAgenda.ativa()) showToast('Salvo no site. A Agenda do Google ainda não está configurada.');
     Calendar.refresh();
     this.reset();
   },

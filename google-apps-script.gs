@@ -10,8 +10,7 @@
      • GET  ?action=busy&date=AAAA-MM-DD
          -> devolve os compromissos daquele dia (para o site bloquear horários)
      • POST { action:'create', ... }
-         -> cria um evento na sua agenda quando alguém agenda pelo site
-         -> e ENVIA E-MAIL para você (proprietário) e para o cliente
+         -> cria um evento na sua agenda com os dados do tutor e do pet
      • POST { action:'cancel', eventId:'...' }
          -> apaga o evento quando o agendamento é cancelado
 
@@ -21,7 +20,7 @@
 // ----------------- CONFIGURAÇÃO -----------------
 
 // Serve para você conferir, pelo ?action=config, se a versão publicada é esta.
-var VERSAO = 'v5-firebase-auth-firestore';
+var VERSAO = 'v6-calendar-only';
 
 // 'primary' = sua agenda principal.
 // Ou o ID de uma agenda dedicada (Agenda do Google > Configurações da agenda >
@@ -209,23 +208,10 @@ function createEvent_(b) {
     location: b.location || SHOP_ADDRESS,
   });
 
-  // E-mails (não travam o agendamento se falharem, mas o status volta na resposta).
-  var emailStatus = 'nao-configurado';
-  var emailErro = '';
-  try {
-    if (ownerEmail_()) { enviarEmails_(b); emailStatus = 'enviado'; }
-  } catch (err) {
-    emailStatus = 'erro';
-    emailErro = String(err);
-    Logger.log('Falha ao enviar e-mail: ' + err);
-  }
-
   return {
     ok: true,
     eventId: ev.getId(),
     agenda: cal.getName(),
-    email: emailStatus,
-    emailErro: emailErro,
   };
 }
 

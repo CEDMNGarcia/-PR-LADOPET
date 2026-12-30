@@ -375,6 +375,9 @@ async function createBooking({ serviceId, dogId, date, time }) {
   const booking = {
     id: uid('bk'),
     userId: user.id,
+    userName: user.name || '',
+    userEmail: user.email || '',
+    userPhone: user.phone || '',
     serviceId: service.id,
     serviceName: service.nome,
     dogId: dog.id,

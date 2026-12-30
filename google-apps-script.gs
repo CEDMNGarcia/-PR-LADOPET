@@ -1,522 +1,241 @@
-/* ============================================================
-   Lá no Pet - Banheteria
-   Ponte GRATUITA entre o site e a sua Agenda do Google.
+/* Lá no Pet — Firebase + Google Calendar
+ * Cole este arquivo no Apps Script privado do negócio.
+ * Antes de publicar, troque CALENDAR_ID pelo ID da agenda do cliente.
+ */
 
-   Isto NÃO faz parte do site. É um "App da Web" do Google
-   Apps Script (script.google.com) que roda na SUA conta Google.
-   Não usa servidor, não usa chave secreta de API e não expõe senha.
-
-   O que ele faz:
-     • GET  ?action=busy&date=AAAA-MM-DD
-         -> devolve os compromissos daquele dia (para o site bloquear horários)
-     • POST { action:'create', ... }
-         -> cria um evento na sua agenda com os dados do tutor e do pet
-     • POST { action:'cancel', eventId:'...' }
-         -> apaga o evento quando o agendamento é cancelado
-
-   Passo a passo de instalação: veja GOOGLE-AGENDA-SETUP.md
-   ============================================================ */
-
-// ----------------- CONFIGURAÇÃO -----------------
-
-// Serve para você conferir, pelo ?action=config, se a versão publicada é esta.
-var VERSAO = 'v9-la-no-pet-calendar';
-
-// Padrão seguro para o modelo público. No Apps Script privado, use o ID da agenda dedicada.
-var CALENDAR_ID = 'primary';
-
-var TIMEZONE = 'America/Sao_Paulo';
-
-// O e-mail do dono fica em Script Properties (chave OWNER_EMAIL), não no código público.
-// Enviar também um e-mail de "recebemos seu pedido" para o cliente?
-var SEND_CLIENT_EMAIL = false;
-// Dados da loja usados nos e-mails.
-var SHOP_NAME = 'Lá no Pet - Banheteria';
-var SHOP_PHONE = '5511960200886';     // WhatsApp da loja (só números, com 55)
-var SHOP_ADDRESS = 'Avenida dos Ingás, 298 - Polvilho, Portal Ipês III, Cajamar - SP';
-
-// Horário de funcionamento (usado só para arrumar eventos que "encostam" no limite).
-var HORARIO_ABRE = '08:00';
-var HORARIO_FECHA = '18:30';
-
-// -----------------------------------------------
+const VERSION = 'v1-calendar-only';
+const FIREBASE_PROJECT_ID = 'ladopet-ce76e';
+const FIREBASE_API_KEY = 'AIzaSyANJZmf7wdhOUBeOHkv7jGJoOiX9ymyoEo';
+const CALENDAR_ID = 'COLE_O_ID_DA_AGENDA_AQUI'; // ou 'primary'
+const TIMEZONE = 'America/Sao_Paulo';
+const SHOP_NAME = 'Lá no Pet';
+const SHOP_ADDRESS = 'Avenida dos Ingás, 298 - Polvilho, Portal Ipês III, Cajamar - SP';
 
 function doGet(e) {
-  var action = (e && e.parameter && e.parameter.action) || '';
-  if (action === 'busy') return json_(getBusy_(e.parameter.date));
-  if (action === 'config') return json_(diagnostico_());
-  return json_({ ok: true, msg: 'Lá no Pet - agenda API no ar', versao: VERSAO });
-}
-
-/* Diagnóstico: abra a URL do app da web com ?action=config no navegador.
-   Mostra QUAL agenda está sendo usada e se o e-mail está configurado. */
-function diagnostico_() {
-  var cal = getCalendar_();
-  return {
-    ok: true,
-    versao: VERSAO,
-    agendaEmUso: cal.getName(),
-    calendarIdEncontrado: true,
-  };
-}
-
-function doPost(e) {
-  var body = {};
-  try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'JSON inválido' }); }
+  const action = e && e.parameter ? e.parameter.action : '';
   try {
-    var uid = verifyFirebaseToken_(body.firebaseIdToken);
-    if (body.action === 'create') return json_(createEvent_(bookingContext_(body.bookingId, uid, body.firebaseIdToken)));
-    if (body.action === 'cancel') {
-      var booking = bookingContext_(body.bookingId, uid, body.firebaseIdToken);
-      booking.eventId = booking.gcalEventId || '';
-      booking.motivo = String(body.motivo || '');
-      return json_(cancelEvent_(booking));
-    }
-    return json_({ ok: false, error: 'ação desconhecida' });
-  } catch (err) {
-    Logger.log('Falha na chamada autenticada: ' + err);
-    return json_({ ok: false, error: String(err.message || err) });
+    if (action === 'busy') return json_(getBusy_(String(e.parameter.date || '')));
+    if (action === 'config') return json_(diagnostico_());
+    return json_({ ok: true, version: VERSION, message: 'Agenda API ativa' });
+  } catch (error) {
+    return json_({ ok: false, error: error.message || String(error) });
   }
 }
 
-// Valida o token de sessão no Firebase e lê os documentos com as regras do usuário.
+function doPost(e) {
+  try {
+    if (!e || !e.postData || !e.postData.contents) throw new Error('Corpo da solicitação vazio.');
+    const body = JSON.parse(e.postData.contents);
+    const uid = verifyFirebaseToken_(body.firebaseIdToken);
+
+    if (body.action === 'create') {
+      const booking = bookingContext_(body.bookingId, uid, body.firebaseIdToken);
+      return json_(createEvent_(booking));
+    }
+    if (body.action === 'cancel') {
+      const booking = bookingContext_(body.bookingId, uid, body.firebaseIdToken);
+      booking.eventId = booking.gcalEventId || '';
+      return json_(cancelEvent_(booking));
+    }
+    throw new Error('Ação desconhecida.');
+  } catch (error) {
+    Logger.log('Falha na integração: ' + (error.stack || error));
+    return json_({ ok: false, error: error.message || String(error) });
+  }
+}
+
+// Execute uma vez no editor para liberar as permissões necessárias desta conta.
+function AUTORIZAR_INTEGRACOES() {
+  UrlFetchApp.fetch('https://www.googleapis.com', { muteHttpExceptions: true });
+  const calendar = getCalendar_();
+  Logger.log('Autorizado. Agenda: ' + calendar.getName());
+  return 'Autorizado: ' + calendar.getName();
+}
+
+function diagnostico_() {
+  const calendar = getCalendar_();
+  return { ok: true, version: VERSION, agendaEmUso: calendar.getName(), calendarIdEncontrado: true };
+}
+
 function verifyFirebaseToken_(idToken) {
-  if (!idToken) throw new Error('Sessão Firebase ausente. Entre novamente.');
-  var response = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=AIzaSyANJZmf7wdhOUBeOHkv7jGJoOiX9ymyoEo', {
-    method: 'post', contentType: 'application/json', payload: JSON.stringify({ idToken: idToken }), muteHttpExceptions: true,
-  });
-  var data = JSON.parse(response.getContentText() || '{}');
-  if (response.getResponseCode() !== 200 || !data.users || !data.users.length) throw new Error('Sessão Firebase inválida ou expirada. Entre novamente.');
+  if (!idToken) throw new Error('Token Firebase ausente. Entre novamente no site.');
+  const response = UrlFetchApp.fetch(
+    'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(FIREBASE_API_KEY),
+    {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ idToken: idToken }),
+      muteHttpExceptions: true,
+    },
+  );
+  const data = JSON.parse(response.getContentText() || '{}');
+  if (response.getResponseCode() !== 200 || !data.users || !data.users.length) {
+    throw new Error('Sessão Firebase inválida ou expirada. Entre novamente.');
+  }
   return data.users[0].localId;
 }
 
-function firestoreDocument_(collection, id, idToken) {
-  if (!id) throw new Error('Documento ausente: ' + collection);
-  var url = 'https://firestore.googleapis.com/v1/projects/ladopet-ce76e/databases/(default)/documents/' + collection + '/' + encodeURIComponent(id);
-  var response = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + idToken }, muteHttpExceptions: true });
-  var data = JSON.parse(response.getContentText() || '{}');
-  if (response.getResponseCode() !== 200) throw new Error('Firestore não autorizou leitura de ' + collection + ': ' + (data.error && data.error.message || response.getResponseCode()));
-  return decodeFirestoreFields_(data.fields || {});
+function bookingContext_(bookingId, uid, idToken) {
+  if (!bookingId) throw new Error('ID do agendamento ausente.');
+  const booking = firestoreDocument_('agendamentos', bookingId, idToken);
+  if (booking.userId !== uid) throw new Error('Agendamento não pertence à conta autenticada.');
+  const firebaseUser = lookupFirebaseUser_(idToken);
+  // A reserva guarda um retrato dos dados de contato. Isso permite criar
+  // o evento mesmo se o perfil antigo do usuário estiver ausente no Firestore.
+  const profile = firestoreDocumentOptional_('usuarios', uid, idToken) || {};
+  const pet = firestoreDocument_('pets', booking.dogId, idToken);
+  if (pet.ownerId !== uid) throw new Error('Pet não pertence à conta autenticada.');
+
+  return Object.assign({}, booking, {
+    id: bookingId,
+    userName: profile.name || booking.userName || firebaseUser.displayName || '',
+    userEmail: profile.email || booking.userEmail || firebaseUser.email || '',
+    userPhone: profile.phone || booking.userPhone || firebaseUser.phoneNumber || '',
+    petSpecies: pet.species || '',
+    petBreed: pet.breed || '',
+    petSize: pet.size || '',
+    petCoat: pet.coat || '',
+    petSex: pet.sex || '',
+    petAge: pet.age || '',
+    petWeight: pet.weight || '',
+    petNotes: pet.notes || '',
+  });
 }
 
-function decodeFirestoreFields_(fields) {
-  var result = {};
+function firestoreDocument_(collection, id, idToken) {
+  const url = 'https://firestore.googleapis.com/v1/projects/' + FIREBASE_PROJECT_ID +
+    '/databases/(default)/documents/' + collection + '/' + encodeURIComponent(id);
+  const response = UrlFetchApp.fetch(url, {
+    headers: { Authorization: 'Bearer ' + idToken },
+    muteHttpExceptions: true,
+  });
+  const data = JSON.parse(response.getContentText() || '{}');
+  if (response.getResponseCode() !== 200) {
+    const message = data.error && data.error.message ? data.error.message : response.getResponseCode();
+    throw new Error('Firestore não autorizou a leitura de ' + collection + ': ' + message);
+  }
+  return decodeFields_(data.fields || {});
+}
+
+function firestoreDocumentOptional_(collection, id, idToken) {
+  if (!id) return null;
+  const url = 'https://firestore.googleapis.com/v1/projects/' + FIREBASE_PROJECT_ID +
+    '/databases/(default)/documents/' + collection + '/' + encodeURIComponent(id);
+  const response = UrlFetchApp.fetch(url, {
+    headers: { Authorization: 'Bearer ' + idToken },
+    muteHttpExceptions: true,
+  });
+  if (response.getResponseCode() === 404) return null;
+  const data = JSON.parse(response.getContentText() || '{}');
+  if (response.getResponseCode() !== 200) {
+    const message = data.error && data.error.message ? data.error.message : response.getResponseCode();
+    throw new Error('Firestore não autorizou a leitura de ' + collection + ': ' + message);
+  }
+  return decodeFields_(data.fields || {});
+}
+
+function decodeFields_(fields) {
+  const result = {};
   Object.keys(fields).forEach(function (key) {
-    var value = fields[key];
-    if ('stringValue' in value) result[key] = value.stringValue;
-    else if ('integerValue' in value) result[key] = Number(value.integerValue);
-    else if ('doubleValue' in value) result[key] = Number(value.doubleValue);
-    else if ('booleanValue' in value) result[key] = value.booleanValue;
-    else if ('timestampValue' in value) result[key] = value.timestampValue;
-    else if ('nullValue' in value) result[key] = null;
-    else if (value.mapValue) result[key] = decodeFirestoreFields_(value.mapValue.fields || {});
-    else if (value.arrayValue) result[key] = (value.arrayValue.values || []).map(function (item) { return decodeFirestoreFields_({ value: item }).value; });
+    result[key] = decodeValue_(fields[key]);
   });
   return result;
 }
 
-function bookingContext_(bookingId, uid, idToken) {
-  var booking = firestoreDocument_('agendamentos', bookingId, idToken);
-  if (booking.userId !== uid) throw new Error('Agendamento não pertence à conta autenticada.');
-  var profile = firestoreDocument_('usuarios', uid, idToken);
-  var pet = firestoreDocument_('pets', booking.dogId, idToken);
-  if (pet.ownerId !== uid) throw new Error('Pet não pertence à conta autenticada.');
-  return Object.assign({}, booking, {
-    id: bookingId,
-    userName: profile.name || '', userEmail: profile.email || '', userPhone: profile.phone || '',
-    petSpecies: pet.species || '', petBreed: pet.breed || '', petSize: pet.size || '', petCoat: pet.coat || '',
-    petSex: pet.sex || '', petAge: pet.age || '', petWeight: pet.weight || '', petNotes: pet.notes || '',
+function decodeValue_(value) {
+  if (Object.prototype.hasOwnProperty.call(value, 'stringValue')) return value.stringValue;
+  if (Object.prototype.hasOwnProperty.call(value, 'integerValue')) return Number(value.integerValue);
+  if (Object.prototype.hasOwnProperty.call(value, 'doubleValue')) return Number(value.doubleValue);
+  if (Object.prototype.hasOwnProperty.call(value, 'booleanValue')) return value.booleanValue;
+  if (Object.prototype.hasOwnProperty.call(value, 'timestampValue')) return value.timestampValue;
+  if (Object.prototype.hasOwnProperty.call(value, 'nullValue')) return null;
+  if (value.mapValue) return decodeFields_(value.mapValue.fields || {});
+  if (value.arrayValue) return (value.arrayValue.values || []).map(decodeValue_);
+  return null;
+}
+
+function createEvent_(booking) {
+  if (!booking.date || !booking.time) throw new Error('Data ou horário ausente no agendamento.');
+  const calendar = getCalendar_();
+  const start = new Date(booking.date + 'T' + booking.time + ':00');
+  const duration = Number(booking.duration) || 60;
+  const end = new Date(start.getTime() + duration * 60000);
+  const conflicts = calendar.getEvents(start, end);
+  if (conflicts.length) return { ok: false, error: 'Esse horário está ocupado na agenda.' };
+
+  const service = booking.serviceName || 'Atendimento';
+  const petName = booking.dogName || 'Pet';
+  const ownerName = booking.userName || 'Tutor não informado';
+  const phone = booking.userPhone || 'WhatsApp não informado';
+  const description = [
+    'Agendamento pelo site da ' + SHOP_NAME,
+    '',
+    'RESERVA',
+    'Serviço: ' + service,
+    'Data: ' + formatDate_(booking.date),
+    'Horário: ' + booking.time,
+    'Duração: ' + duration + ' minutos',
+    'Valor: ' + (booking.price == null ? 'A combinar' : 'R$ ' + Number(booking.price).toFixed(2).replace('.', ',')),
+    '',
+    'TUTOR',
+    'Nome: ' + ownerName,
+    'WhatsApp: ' + phone,
+    'E-mail: ' + (booking.userEmail || 'Não informado'),
+    '',
+    'PET',
+    'Nome: ' + petName,
+    'Espécie: ' + (booking.petSpecies || 'Não informado'),
+    'Raça: ' + (booking.petBreed || 'Não informada'),
+    'Porte: ' + (booking.petSize || 'Não informado'),
+    'Pelagem: ' + (booking.petCoat || 'Não informada'),
+    'Sexo: ' + (booking.petSex || 'Não informado'),
+    'Idade: ' + (booking.petAge || 'Não informada'),
+    'Peso: ' + (booking.petWeight || 'Não informado'),
+    'Observações: ' + (booking.petNotes || 'Nenhuma'),
+  ].join('\n');
+
+  const event = calendar.createEvent(service + ' - ' + petName + ' | ' + ownerName, start, end, {
+    description: description,
+    location: SHOP_ADDRESS,
   });
+  return { ok: true, eventId: event.getId(), agendaEmUso: calendar.getName() };
 }
 
-function ownerEmail_() {
-  var properties = PropertiesService.getScriptProperties();
-  var email = properties.getProperty('OWNER_EMAIL') || '';
-  if (email) return email;
-  try {
-    email = Session.getEffectiveUser().getEmail() || '';
-    if (email) properties.setProperty('OWNER_EMAIL', email);
-  } catch (err) { Logger.log('Não consegui detectar e salvar o e-mail do dono: ' + err); }
-  return email;
+function cancelEvent_(booking) {
+  if (!booking.eventId) return { ok: true, eventoApagado: false };
+  const event = getCalendar_().getEventById(booking.eventId);
+  if (event) event.deleteEvent();
+  return { ok: true, eventoApagado: !!event };
 }
 
-// ---------- Consulta de compromissos do dia ----------
-
-function getBusy_(dateStr) {
-  if (!dateStr) return { ok: false, error: 'data ausente' };
-  var cal = getCalendar_();
-  var dayStart = new Date(dateStr + 'T00:00:00');
-  var dayEnd = new Date(dateStr + 'T23:59:59');
-
-  var events = cal.getEvents(dayStart, dayEnd);
-  var busy = events
-    .filter(function (ev) { return ev.getMyStatus() !== CalendarApp.GuestStatus.NO; })
-    .map(function (ev) {
-      var allDay = ev.isAllDayEvent();
-      return {
-        allDay: allDay,
-        start: allDay ? '00:00' : fmt_(ev.getStartTime()),
-        end: allDay ? '23:59' : fmt_(ev.getEndTime()),
-      };
-    });
-
-  return { ok: true, date: dateStr, busy: busy };
-}
-
-// ---------- Criação de evento a partir do site ----------
-
-function createEvent_(b) {
-  if (!b.date || !b.time) return { ok: false, error: 'data/hora ausente' };
-
-  var cal = getCalendar_();
-  var start = new Date(b.date + 'T' + b.time + ':00');
-  var minutos = Number(b.duration) || 60;
-  var end = new Date(start.getTime() + minutos * 60000);
-
-  // Não deixa marcar em cima de outro compromisso.
-  var conflitos = cal.getEvents(start, end).filter(function (ev) {
-    return ev.getMyStatus() !== CalendarApp.GuestStatus.NO;
+function getBusy_(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Data inválida. Use AAAA-MM-DD.');
+  const calendar = getCalendar_();
+  const start = new Date(date + 'T00:00:00');
+  const end = new Date(date + 'T23:59:59');
+  const busy = calendar.getEvents(start, end).map(function (event) {
+    return {
+      allDay: event.isAllDayEvent(),
+      start: event.isAllDayEvent() ? '00:00' : Utilities.formatDate(event.getStartTime(), TIMEZONE, 'HH:mm'),
+      end: event.isAllDayEvent() ? '23:59' : Utilities.formatDate(event.getEndTime(), TIMEZONE, 'HH:mm'),
+    };
   });
-  if (conflitos.length > 0) return { ok: false, error: 'horário ocupado' };
-
-  var titulo = (b.serviceName || 'Atendimento') + ' - ' + (b.dogName || 'Pet');
-  var descricao =
-    'Agendado pelo site da ' + SHOP_NAME + '.\n\n' +
-    'TUTOR\n' +
-    'Nome: ' + (b.userName || '-') + '\n' +
-    'WhatsApp: ' + (b.userPhone || '-') + '\n' +
-    'E-mail: ' + (b.userEmail || '-') + '\n\n' +
-    'PET\n' +
-    'Nome: ' + (b.dogName || '-') + '\n' +
-    'Espécie: ' + (b.petSpecies || '-') + '\n' +
-    'Raça: ' + (b.petBreed || '-') + '\n' +
-    'Porte: ' + (b.petSize || '-') + '  |  Pelagem: ' + (b.petCoat || '-') + '\n' +
-    'Sexo: ' + (b.petSex || '-') + '  |  Idade: ' + (b.petAge || '-') + '  |  Peso: ' + (b.petWeight || '-') + '\n' +
-    'Observações: ' + (b.petNotes || '-');
-
-  var ev = cal.createEvent(titulo, start, end, {
-    description: descricao,
-    location: b.location || SHOP_ADDRESS,
-  });
-
-  return {
-    ok: true,
-    eventId: ev.getId(),
-    agenda: cal.getName(),
-  };
+  return { ok: true, date: date, busy: busy };
 }
-
-// ---------- E-mails de novo agendamento ----------
-
-function enviarEmails_(b) {
-  var quando = formatarQuando_(b.date, b.time);
-  var petHtml = montarPetHtml_(b);
-
-  // ----- Proprietário -----
-  if (ownerEmail_()) {
-    var textoWa =
-      'Olá ' + primeiroNome_(b.userName) + '! Aqui é da ' + SHOP_NAME + '. ' +
-      'Recebi seu agendamento de ' + (b.serviceName || 'atendimento') + ' para ' + (b.dogName || 'seu pet') +
-      ' em ' + quando + '. Podemos confirmar?';
-    var linkWaCliente = waLink_(b.userPhone, textoWa);
-
-    var htmlDono =
-      '<div style="font-family:Arial,Helvetica,sans-serif;color:#2B2A28;max-width:560px">' +
-      '<h2 style="margin:0 0 4px">Novo agendamento pelo site 🐾</h2>' +
-      '<p style="font-size:16px;margin:0 0 16px"><b>' + esc_(b.serviceName) + '</b> — ' + esc_(quando) + '</p>' +
-      (linkWaCliente
-        ? '<p><a href="' + linkWaCliente + '" style="display:inline-block;background:#1FA855;color:#fff;' +
-          'padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">' +
-          '💬 Chamar ' + esc_(primeiroNome_(b.userName)) + ' no WhatsApp e confirmar</a></p>'
-        : '<p style="color:#a53b2e"><b>O cliente não informou WhatsApp.</b> E-mail: ' + esc_(b.userEmail || '-') + '</p>') +
-      '<h3 style="margin:20px 0 6px">Cliente</h3>' +
-      linhaHtml_('Nome', b.userName) +
-      linhaHtml_('WhatsApp', b.userPhone) +
-      linhaHtml_('E-mail', b.userEmail) +
-      '<h3 style="margin:20px 0 6px">Pet</h3>' + petHtml +
-      '<h3 style="margin:20px 0 6px">Atendimento</h3>' +
-      linhaHtml_('Serviço', b.serviceName) +
-      linhaHtml_('Data e hora', quando) +
-      linhaHtml_('Duração', (b.duration || 60) + ' min') +
-      linhaHtml_('Valor (a partir de)', b.price ? ('R$ ' + b.price + ',00') : '') +
-      '<p style="color:#999;font-size:12px;margin-top:18px">Evento também criado na sua Agenda do Google.</p>' +
-      '</div>';
-
-    MailApp.sendEmail({
-      to: ownerEmail_(),
-      subject: '🐾 Novo agendamento: ' + (b.serviceName || '') + ' - ' + (b.dogName || '') + ' (' + quando + ')',
-      htmlBody: htmlDono,
-      name: SHOP_NAME,
-      replyTo: b.userEmail || ownerEmail_(),
-    });
-  }
-
-  // ----- Cliente -----
-  if (SEND_CLIENT_EMAIL && b.userEmail) {
-    var htmlCliente =
-      '<div style="font-family:Arial,Helvetica,sans-serif;color:#2B2A28;max-width:560px">' +
-      '<h2 style="margin:0 0 8px">Recebemos seu agendamento! 🐾</h2>' +
-      '<p>Oi, ' + esc_(primeiroNome_(b.userName)) + '! Seu pedido de agendamento na <b>' + SHOP_NAME +
-      '</b> chegou certinho.</p>' +
-      '<h3 style="margin:18px 0 6px">Resumo</h3>' +
-      linhaHtml_('Serviço', b.serviceName) +
-      linhaHtml_('Pet', b.dogName) +
-      linhaHtml_('Data e hora', quando) +
-      linhaHtml_('Local', SHOP_ADDRESS) +
-      '<p style="background:#F6E4E1;padding:12px 16px;border-radius:10px;margin-top:16px">' +
-      '<b>Importante:</b> este horário ainda passa por uma <b>confirmação</b>. ' +
-      'Em breve entramos em contato pelo WhatsApp para confirmar tudo com você.</p>' +
-      '<p>Precisa remarcar ou tem alguma dúvida? Fale com a gente: ' +
-      '<a href="' + waLink_(SHOP_PHONE, '') + '">' + formatarTel_(SHOP_PHONE) + '</a>.</p>' +
-      '<p style="margin-top:18px">Até logo!<br><b>Equipe ' + SHOP_NAME + '</b></p>' +
-      '</div>';
-
-    MailApp.sendEmail({
-      to: b.userEmail,
-      subject: 'Recebemos seu agendamento na ' + SHOP_NAME + ' 🐾',
-      htmlBody: htmlCliente,
-      name: SHOP_NAME,
-    });
-  }
-}
-
-// ---------- Cancelamento ----------
-
-function cancelEvent_(b) {
-  var apagou = false;
-  var erro = '';
-
-  if (b.eventId) {
-    try {
-      var cal = getCalendar_();
-      var ev = cal.getEventById(b.eventId);
-      if (ev) { ev.deleteEvent(); apagou = true; }
-    } catch (err) {
-      erro = String(err);
-    }
-  }
-
-  // Avisa o proprietário do cancelamento, com a justificativa do cliente.
-  // (Só manda se vieram os dados do agendamento — evita e-mail vazio.)
-  var emailStatus = 'nao-configurado';
-  try {
-    if (ownerEmail_() && b.date && b.time) { enviarEmailCancelamento_(b); emailStatus = 'enviado'; }
-    else if (!b.date) emailStatus = 'sem-dados';
-  } catch (err2) {
-    emailStatus = 'erro';
-    Logger.log('Falha ao enviar e-mail de cancelamento: ' + err2);
-  }
-
-  return { ok: true, eventoApagado: apagou, erro: erro, email: emailStatus };
-}
-
-// ---------- E-mail de CANCELAMENTO ----------
-
-function enviarEmailCancelamento_(b) {
-  var quando = formatarQuando_(b.date, b.time);
-  var motivo = (b.motivo || '').trim() || '(o cliente não escreveu um motivo)';
-
-  var textoWa =
-    'Olá ' + primeiroNome_(b.userName) + '! Aqui é da ' + SHOP_NAME + '. ' +
-    'Vi que você cancelou o ' + (b.serviceName || 'atendimento') + ' de ' + (b.dogName || 'seu pet') +
-    ' que estava marcado para ' + quando + '. Quer que eu remarque para outro dia?';
-  var linkWaCliente = waLink_(b.userPhone, textoWa);
-
-  var htmlDono =
-    '<div style="font-family:Arial,Helvetica,sans-serif;color:#2B2A28;max-width:560px">' +
-    '<h2 style="margin:0 0 4px;color:#a53b2e">Agendamento cancelado ❌</h2>' +
-    '<p style="font-size:16px;margin:0 0 16px">' +
-    '<b>' + esc_(b.serviceName) + '</b> — ' + esc_(quando) + ' — <b>' + esc_(b.dogName) + '</b></p>' +
-
-    '<div style="background:#F6E4E1;border-radius:10px;padding:14px 18px;margin:0 0 18px">' +
-    '<div style="font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#8a3423">' +
-    'Justificativa do cliente</div>' +
-    '<div style="font-size:15px;margin-top:6px">' + esc_(motivo) + '</div>' +
-    '</div>' +
-
-    (linkWaCliente
-      ? '<p><a href="' + linkWaCliente + '" style="display:inline-block;background:#1FA855;color:#fff;' +
-        'padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">' +
-        '💬 Falar com ' + esc_(primeiroNome_(b.userName)) + ' no WhatsApp e remarcar</a></p>'
-      : '<p style="color:#a53b2e"><b>O cliente não informou WhatsApp.</b> E-mail: ' +
-        esc_(b.userEmail || '-') + '</p>') +
-
-    '<h3 style="margin:20px 0 6px">Cliente</h3>' +
-    linhaHtml_('Nome', b.userName) +
-    linhaHtml_('WhatsApp', b.userPhone) +
-    linhaHtml_('E-mail', b.userEmail) +
-    '<h3 style="margin:20px 0 6px">Atendimento cancelado</h3>' +
-    linhaHtml_('Serviço', b.serviceName) +
-    linhaHtml_('Pet', b.dogName) +
-    linhaHtml_('Data e hora', quando) +
-    linhaHtml_('Duração', (b.duration || 60) + ' min') +
-    linhaHtml_('Valor', b.price ? ('R$ ' + b.price + ',00') : '') +
-    '<p style="color:#999;font-size:12px;margin-top:18px">' +
-    'O horário voltou a ficar livre no site e o evento foi removido da agenda.</p>' +
-    '</div>';
-
-  MailApp.sendEmail({
-    to: ownerEmail_(),
-    subject: '❌ Cancelamento: ' + (b.serviceName || '') + ' - ' + (b.dogName || '') + ' (' + quando + ')',
-    htmlBody: htmlDono,
-    name: SHOP_NAME,
-    replyTo: b.userEmail || ownerEmail_(),
-  });
-
-  // Confirmação curta para o cliente.
-  if (SEND_CLIENT_EMAIL && b.userEmail) {
-    var htmlCliente =
-      '<div style="font-family:Arial,Helvetica,sans-serif;color:#2B2A28;max-width:560px">' +
-      '<h2 style="margin:0 0 8px">Cancelamento registrado</h2>' +
-      '<p>Oi, ' + esc_(primeiroNome_(b.userName)) + '! Cancelamos o horário abaixo, conforme você pediu:</p>' +
-      linhaHtml_('Serviço', b.serviceName) +
-      linhaHtml_('Pet', b.dogName) +
-      linhaHtml_('Data e hora', quando) +
-      '<p style="margin-top:16px">Quando quiser remarcar é só voltar ao site ou falar com a gente no ' +
-      '<a href="' + waLink_(SHOP_PHONE, '') + '">WhatsApp ' + formatarTel_(SHOP_PHONE) + '</a>.</p>' +
-      '<p style="margin-top:16px">Até a próxima! 🐾<br><b>Equipe ' + SHOP_NAME + '</b></p>' +
-      '</div>';
-
-    MailApp.sendEmail({
-      to: b.userEmail,
-      subject: 'Cancelamento registrado - ' + SHOP_NAME,
-      htmlBody: htmlCliente,
-      name: SHOP_NAME,
-    });
-  }
-}
-
-// ---------- Utilitários ----------
 
 function getCalendar_() {
-  if (CALENDAR_ID && CALENDAR_ID !== 'primary') {
-    var cal = CalendarApp.getCalendarById(CALENDAR_ID);
-    if (cal) return cal;
-    var calendarsByName = CalendarApp.getCalendarsByName(CALENDAR_ID);
-    if (calendarsByName.length) return calendarsByName[0];
-    throw new Error('Agenda não encontrada ou sem acesso para a conta que executa o Apps Script. Confira o ID e compartilhe a agenda com essa conta.');
-  }
-  return CalendarApp.getDefaultCalendar();
+  if (!CALENDAR_ID || CALENDAR_ID === 'primary') return CalendarApp.getDefaultCalendar();
+  const calendar = CalendarApp.getCalendarById(CALENDAR_ID);
+  if (!calendar) throw new Error('A conta que publicou o Apps Script não tem acesso ao ID de agenda configurado.');
+  return calendar;
 }
 
-function fmt_(d) {
-  return Utilities.formatDate(d, TIMEZONE, 'HH:mm');
+function formatDate_(date) {
+  const parts = String(date).split('-');
+  return parts.length === 3 ? parts[2] + '/' + parts[1] + '/' + parts[0] : String(date);
 }
 
-// ---- helpers de e-mail ----
-
-function linhaHtml_(rotulo, valor) {
-  if (valor === undefined || valor === null || valor === '') return '';
-  return '<p style="margin:3px 0"><b>' + esc_(rotulo) + ':</b> ' + esc_(String(valor)) + '</p>';
-}
-
-function montarPetHtml_(b) {
-  return linhaHtml_('Nome', b.dogName) +
-    linhaHtml_('Espécie', b.petSpecies) +
-    linhaHtml_('Raça', b.petBreed) +
-    linhaHtml_('Porte', b.petSize) +
-    linhaHtml_('Pelagem', b.petCoat) +
-    linhaHtml_('Sexo', b.petSex) +
-    linhaHtml_('Idade', b.petAge ? (b.petAge + ' ano(s)') : '') +
-    linhaHtml_('Peso', b.petWeight ? (b.petWeight + ' kg') : '') +
-    linhaHtml_('Observações', b.petNotes);
-}
-
-function waLink_(phone, texto) {
-  var d = String(phone || '').replace(/\D/g, '');
-  if (!d) return '';
-  if (d.length <= 11) d = '55' + d;            // adiciona DDI Brasil se faltar
-  return 'https://wa.me/' + d + (texto ? ('?text=' + encodeURIComponent(texto)) : '');
-}
-
-function formatarTel_(phone) {
-  var d = String(phone || '').replace(/\D/g, '').replace(/^55/, '');
-  if (d.length === 11) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 7) + '-' + d.slice(7);
-  if (d.length === 10) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 6) + '-' + d.slice(6);
-  return phone;
-}
-
-function formatarQuando_(dateStr, timeStr) {
-  var p = String(dateStr).split('-');
-  return (p[2] || '') + '/' + (p[1] || '') + '/' + (p[0] || '') + ' às ' + timeStr;
-}
-
-function primeiroNome_(nome) {
-  var n = String(nome || '').trim().split(/\s+/)[0];
-  return n || 'tutor(a)';
-}
-
-function esc_(s) {
-  return String(s === undefined || s === null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-function json_(obj) {
-  return ContentService
-    .createTextOutput(JSON.stringify(obj))
+function json_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value))
     .setMimeType(ContentService.MimeType.JSON);
-}
-
-/* ============================================================
-   FUNÇÕES DE AJUDA — rode dentro do editor do Apps Script
-   (escolha a função no menu suspenso do topo e clique em "Executar";
-    o resultado aparece em "Registro de execução" / Logs)
-   ============================================================ */
-
-/* 1) Descobre o ID da sua agenda "Lá no Pet".
-      Copie o ID que aparecer e cole em CALENDAR_ID lá em cima. */
-function LISTAR_MINHAS_AGENDAS() {
-  var cals = CalendarApp.getAllCalendars();
-  var linhas = ['--- SUAS AGENDAS (nome  =>  ID) ---'];
-  for (var i = 0; i < cals.length; i++) {
-    linhas.push(cals[i].getName() + '   =>   ' + cals[i].getId());
-  }
-  linhas.push('-----------------------------------');
-  linhas.push('Agenda em uso agora: ' + getCalendar_().getName());
-  Logger.log(linhas.join('\n'));
-  return linhas.join('\n');
-}
-
-/* 2) Confere a configuração e manda um e-mail de teste para OWNER_EMAIL. */
-function TESTAR_EMAIL() {
-  var ownerEmail = ownerEmail_();
-  if (!ownerEmail) {
-    Logger.log('OWNER_EMAIL está ausente nas Script Properties.');
-    return 'OWNER_EMAIL vazio';
-  }
-  var hoje = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
-  enviarEmails_({
-    date: hoje, time: '15:00', duration: 90, price: 110,
-    serviceName: 'Banho + Tosa (TESTE)',
-    dogName: 'Bidu', petSpecies: 'Cachorro', petBreed: 'Shih Tzu',
-    petSize: 'Pequeno', petCoat: 'Longa', petSex: 'Macho',
-    petAge: '4', petWeight: '6.5', petNotes: 'Tem medo de secador',
-    userName: 'Cliente de Teste', userPhone: '11987654321',
-    userEmail: '', // vazio de propósito: não incomoda ninguém no teste
-  });
-  Logger.log('E-mail de teste enviado para ' + ownerEmail +
-    '. Restam ' + MailApp.getRemainingDailyQuota() + ' e-mails hoje.');
-  return 'ok';
-}
-
-// Execute uma vez no editor, usando a conta que deve receber os avisos.
-function CONFIGURAR_EMAIL_PROPRIETARIO() {
-  var email = Session.getEffectiveUser().getEmail();
-  if (!email) throw new Error('Não consegui detectar o e-mail da conta executora.');
-  PropertiesService.getScriptProperties().setProperty('OWNER_EMAIL', email);
-  Logger.log('OWNER_EMAIL configurado para ' + email);
-  return email;
-}
-
-/* 3) Mostra a configuração atual (mesma coisa do ?action=config). */
-function VER_CONFIGURACAO() {
-  var d = diagnostico_();
-  Logger.log(JSON.stringify(d, null, 2));
-  return d;
-}
-
-/* 4) Teste rápido da leitura da agenda de hoje. */
-function testar_() {
-  var hoje = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
-  Logger.log(getBusy_(hoje));
 }

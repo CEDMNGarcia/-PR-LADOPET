@@ -20,12 +20,10 @@
 // ----------------- CONFIGURAÇÃO -----------------
 
 // Serve para você conferir, pelo ?action=config, se a versão publicada é esta.
-var VERSAO = 'v6-calendar-only';
+var VERSAO = 'v7-la-no-pet-calendar';
 
-// 'primary' = sua agenda principal.
-// Ou o ID de uma agenda dedicada (Agenda do Google > Configurações da agenda >
-// "Integrar agenda" > "ID da agenda", algo como ...@group.calendar.google.com).
-var CALENDAR_ID = 'primary';
+// ID da agenda "La no Pet".
+var CALENDAR_ID = '5c564eee9f35bcb109eb8c0ff5098a649f8ac88ed7eca473154feebe4b9f97e8@group.calendar.google.com';
 
 var TIMEZONE = 'America/Sao_Paulo';
 
@@ -54,18 +52,11 @@ function doGet(e) {
    Mostra QUAL agenda está sendo usada e se o e-mail está configurado. */
 function diagnostico_() {
   var cal = getCalendar_();
-  var idProcurado = CALENDAR_ID;
-  var achou = true;
-  if (idProcurado && idProcurado !== 'primary') {
-    achou = !!CalendarApp.getCalendarById(idProcurado);
-  }
   return {
     ok: true,
     versao: VERSAO,
-    calendarIdEncontrado: achou,
-    ownerEmailConfigurado: !!ownerEmail_(),
-    enviaEmailParaCliente: !!SEND_CLIENT_EMAIL,
-    emailsRestantesHoje: MailApp.getRemainingDailyQuota(),
+    agendaEmUso: cal.getName(),
+    calendarIdEncontrado: true,
   };
 }
 
@@ -401,8 +392,9 @@ function getCalendar_() {
   if (CALENDAR_ID && CALENDAR_ID !== 'primary') {
     var cal = CalendarApp.getCalendarById(CALENDAR_ID);
     if (cal) return cal;
-    Logger.log('AVISO: CALENDAR_ID "' + CALENDAR_ID + '" não encontrado. ' +
-      'Usando a agenda principal. Rode LISTAR_MINHAS_AGENDAS para pegar o ID certo.');
+    var calendarsByName = CalendarApp.getCalendarsByName(CALENDAR_ID);
+    if (calendarsByName.length) return calendarsByName[0];
+    throw new Error('Agenda não encontrada ou sem acesso para a conta que executa o Apps Script. Confira o ID e compartilhe a agenda com essa conta.');
   }
   return CalendarApp.getDefaultCalendar();
 }

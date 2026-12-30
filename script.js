@@ -1003,10 +1003,10 @@ const Booking = {
           this.goTo(3);
           return;
         } else {
-          showToast('Agendado! Não consegui sincronizar com a Agenda do Google agora.');
+          showToast(`Agendamento salvo no site, mas não entrou no Google Calendar: ${g && g.error ? g.error : 'tente novamente mais tarde.'}`);
         }
       } catch (e) {
-        showToast('Agendado! Não consegui sincronizar com a Agenda do Google agora.');
+        showToast('Agendamento salvo no site, mas não consegui conectar ao Google Calendar. Confira a implantação do Apps Script.');
       }
     }
 

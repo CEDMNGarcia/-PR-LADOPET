@@ -6,7 +6,7 @@ O agendamento do site é salvo no Firestore e, com o Apps Script ativo, também 
 
 1. Abra o projeto Apps Script vinculado à conta Google da loja.
 2. Cole o conteúdo de [`google-apps-script.gs`](google-apps-script.gs) no arquivo do script.
-3. O script está configurado para o ID da agenda `La no Pet`. Se trocar de agenda, altere `CALENDAR_ID` para o ID copiado em **Configurações → Integrar agenda**.
+3. No projeto privado do Apps Script, ajuste `CALENDAR_ID` para o ID copiado em **Configurações → Integrar agenda**. O arquivo público usa `primary` como exemplo e não inclui o identificador privado da agenda.
 4. Publique como **App da Web**, executando como sua conta e permitindo acesso a qualquer pessoa.
 5. Copie a URL `/exec` para `AGENDA.appsScriptUrl` no `script.js` e deixe `AGENDA.modo` como `'google'`.
 6. Em **Implantar → Gerenciar implantações**, edite a implantação existente, escolha **Nova versão** e publique.

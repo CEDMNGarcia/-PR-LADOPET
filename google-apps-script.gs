@@ -20,10 +20,10 @@
 // ----------------- CONFIGURAÇÃO -----------------
 
 // Serve para você conferir, pelo ?action=config, se a versão publicada é esta.
-var VERSAO = 'v7-la-no-pet-calendar';
+var VERSAO = 'v9-la-no-pet-calendar';
 
-// ID da agenda "La no Pet".
-var CALENDAR_ID = '5c564eee9f35bcb109eb8c0ff5098a649f8ac88ed7eca473154feebe4b9f97e8@group.calendar.google.com';
+// Padrão seguro para o modelo público. No Apps Script privado, use o ID da agenda dedicada.
+var CALENDAR_ID = 'primary';
 
 var TIMEZONE = 'America/Sao_Paulo';
 

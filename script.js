@@ -81,9 +81,8 @@ let firestoreReady = false;
      3. Cole a URL publicada em appsScriptUrl abaixo e troque modo para 'google'
    ------------------------------------------------------------ */
 const AGENDA = {
-  modo: 'local',                 // 'local' ou 'google'
-  appsScriptUrl: '',             // cole aqui a URL do Apps Script do cliente
-  token: '',                     // opcional: o MESMO texto definido no Apps Script (TOKEN)
+  modo: 'google',
+  appsScriptUrl: 'https://script.google.com/macros/s/AKfycbx30oLu-f5uv3u8sYV2L_A1TbV-Paxtf6dBYm1p15soG30wmDrOkUxn9HG0yJWkzSEk_Q/exec',
   timezone: 'America/Sao_Paulo',
   slotMinutos: 60,               // duração usada para detectar conflito de horário
   cacheSegundos: 60,             // por quanto tempo guardar a resposta do Google (sessão)
@@ -531,17 +530,19 @@ const GoogleAgenda = {
   async _get(params) {
     const url = new URL(AGENDA.appsScriptUrl);
     Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-    if (AGENDA.token) url.searchParams.set('token', AGENDA.token);
     return this._fetch(url.toString(), { method: 'GET', redirect: 'follow' }, 9000);
   },
 
   async _post(body) {
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser) throw new Error('Entre novamente para sincronizar o agendamento.');
+    const firebaseIdToken = await currentUser.getIdToken();
     return this._fetch(AGENDA.appsScriptUrl, {
       method: 'POST',
       redirect: 'follow',
       // "text/plain" evita o preflight de CORS que o Apps Script não responde
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ ...body, token: AGENDA.token || undefined }),
+      body: JSON.stringify({ ...body, firebaseIdToken }),
     }, 15000);
   },
 
@@ -568,56 +569,19 @@ const GoogleAgenda = {
 
   async criarEvento(booking, user) {
     if (!this.ativa()) return { ok: false, skipped: true };
-    const dog = getDog(booking.dogId) || {};
-    return this._post({
-      action: 'create',
-      date: booking.date,
-      time: booking.time,
-      duration: booking.duration,
-      serviceName: booking.serviceName,
-      price: booking.price,
-      // Dados do pet (para o e-mail do proprietário)
-      dogName: booking.dogName,
-      petSpecies: dog.species || '',
-      petBreed: dog.breed || '',
-      petSize: dog.size || '',
-      petCoat: dog.coat || '',
-      petSex: dog.sex || '',
-      petAge: dog.age || '',
-      petWeight: dog.weight || '',
-      petNotes: dog.notes || '',
-      // Dados do tutor
-      userName: user ? user.name : '',
-      userPhone: user ? user.phone : '',
-      userEmail: user ? user.email : '',
-      location: 'Avenida dos Ingás, 298 - Polvilho, Portal Ipês III, Cajamar - SP',
-    });
+    return this._post({ action: 'create', bookingId: booking.id });
   },
 
   // Apaga o evento e manda o e-mail de cancelamento com a justificativa.
   async cancelarEvento(booking, motivo, user) {
     if (!this.ativa()) return { ok: false, skipped: true };
     if (!booking) return { ok: false, skipped: true };
-    return this._post({
-      action: 'cancel',
-      eventId: booking.gcalEventId || '',
-      motivo: String(motivo || '').trim(),
-      date: booking.date,
-      time: booking.time,
-      duration: booking.duration,
-      price: booking.price,
-      serviceName: booking.serviceName,
-      dogName: booking.dogName,
-      userName: user ? user.name : '',
-      userPhone: user ? user.phone : '',
-      userEmail: user ? user.email : '',
-    });
+    return this._post({ action: 'cancel', bookingId: booking.id, motivo: String(motivo || '').trim() });
   },
 
   // Só apaga o evento, sem e-mail (usado ao excluir a conta).
   async removerEvento(eventId) {
-    if (!this.ativa() || !eventId) return { ok: false, skipped: true };
-    return this._post({ action: 'cancel', eventId, motivo: '' });
+    return { ok: false, skipped: true };
   },
 };
 
@@ -1030,6 +994,8 @@ const Booking = {
         if (g && g.ok && g.eventId) {
           await patchBooking(result.booking.id, { gcalEventId: g.eventId });
           result.booking.gcalEventId = g.eventId;
+          if (g.email === 'erro') showToast(`Evento criado, mas o e-mail falhou: ${g.emailErro || 'confira as permissões do Apps Script.'}`);
+          else if (g.email !== 'enviado') showToast('Evento criado, mas o e-mail do dono não foi enviado. Confira OWNER_EMAIL no Apps Script.');
         } else if (g && /ocupad/i.test(g.error || '')) {
           await removeBooking(result.booking.id); // desfaz: o Google recusou o horário
           this.setBusyCacheDirty();

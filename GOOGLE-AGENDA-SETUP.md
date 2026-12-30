@@ -10,8 +10,9 @@ Com isto:
   Ex.: você põe "Aniversário 12h–15h" na agenda; o site para de oferecer 13h e 14h
   naquele dia (e só naquele dia). Cancelou o compromisso? Os horários voltam.
 
-É gratuito, não precisa de cartão, não precisa de servidor e **os dados ficam na
-sua conta Google** — o site só conversa com um "app da web" que roda na sua conta.
+Roda no Apps Script da conta Google da loja. O site envia apenas o ID do agendamento
+e um token temporário do Firebase; o Apps Script valida a sessão e busca cliente e
+pet no Firestore. Não há token fixo de API no JavaScript público.
 
 > Se você **só quer o bloqueio** (site lendo a agenda) e nem quer instalar nada,
 > pule para a seção "Alternativa mais simples" no fim.
@@ -27,12 +28,8 @@ sua conta Google** — o site só conversa com um "app da web" que roda na sua c
 4. No topo do script, ajuste:
    - `CALENDAR_ID` — deixe `'primary'` para usar sua agenda principal, ou cole o ID
      de uma agenda separada só para atendimentos (recomendado — veja Passo 4).
-   - `TOKEN` — invente uma senha curta (ex.: `lanopet2026`). Anote.
-   - **`OWNER_EMAIL`** — seu e-mail, onde quer receber os avisos de agendamento.
-     **Sem isto, nenhum e-mail é enviado.**
    - `SHOP_PHONE` — o WhatsApp da loja (já vem com o número atual).
-   - `SEND_CLIENT_EMAIL` — deixe `true` para o cliente também receber um e-mail,
-     ou `false` se quiser mandar só para você.
+   - `SEND_CLIENT_EMAIL` — `false` envia somente para o dono.
 5. Salve (ícone do disquete).
 
 ## Passo 2 — Publicar como App da Web
@@ -48,6 +45,8 @@ sua conta Google** — o site só conversa com um "app da web" que roda na sua c
    (nome do projeto)** e depois **Permitir**. (É seguro: o app é seu.)
    Ele vai pedir permissão para **Agenda** e para **enviar e-mail como você** —
    as duas são necessárias.
+   A autorização também permite ao script validar a sessão Firebase e ler os
+   documentos do usuário autenticado. O token é temporário e não fica gravado.
 
 > **Já tinha instalado antes?** Depois de colar a versão nova (com e-mail), faça
 > **Implantar → Gerenciar implantações → editar (lápis) → Versão: Nova versão →
@@ -55,25 +54,32 @@ sua conta Google** — o site só conversa com um "app da web" que roda na sua c
 > de e-mail. A URL continua a mesma.
 6. Copie a **URL do app da Web** (termina em `/exec`).
 
-## Passo 3 — Ligar no site
+## Passo 3 — Configurar o destinatário
+
+No editor do Apps Script, escolha `CONFIGURAR_EMAIL_PROPRIETARIO` e clique em
+**Executar** usando a conta que deve receber os avisos. Isso grava o destinatário
+em Script Properties, fora do código publicado. Depois execute `TESTAR_EMAIL` e
+confira **Execuções** se houver erro.
+
+## Passo 4 — Ligar no site
 
 Abra o `script.js` e, lá no começo, no bloco `const AGENDA = { ... }`:
 
 ```js
 const AGENDA = {
-  modo: 'google',                                   // <— troque de 'local' para 'google'
-  appsScriptUrl: 'https://script.google.com/macros/s/AKfy..../exec',  // <— cole a URL do Passo 2
-  token: 'lanopet2026',                            // <— o MESMO texto do TOKEN (ou deixe '')
+  modo: 'google',
+  appsScriptUrl: 'https://script.google.com/macros/s/AKfy..../exec',
   timezone: 'America/Sao_Paulo',
   slotMinutos: 60,
   cacheSegundos: 60,
 };
 ```
 
-Salve, publique o site e pronto. Se algo der errado na conexão, o site **continua
-funcionando normalmente** só com os dados do navegador.
+O código do site envia somente o ID do agendamento e o token temporário Firebase.
+O Apps Script valida a sessão no Firebase e lê perfil, pet e agendamento usando
+as regras Firestore do cliente antes de criar o evento e enviar o e-mail.
 
-## Passo 4 (recomendado) — Usar uma agenda separada
+## Passo 5 (recomendado) — Usar uma agenda separada
 
 Para não misturar atendimentos com sua vida pessoal:
 

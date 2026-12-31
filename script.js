@@ -246,6 +246,8 @@ async function deleteAccount() {
         const messages = {
           calendar: 'Não foi possível remover um evento da Agenda do Google. A conta foi mantida. Tente novamente.',
           email: 'O evento foi removido, mas o aviso por e-mail falhou. Confira OWNER_EMAIL e a autorização do Apps Script e tente novamente.',
+          busy: 'A agenda está processando outra solicitação. A conta foi mantida. Tente novamente.',
+          booking: 'Não foi possível consultar a reserva no Apps Script. Entre novamente e tente excluir a conta.',
         };
         const failure = new Error(messages[result && result.stage] || 'O Apps Script não confirmou o cancelamento. A conta foi mantida. Tente novamente.');
         failure.code = 'booking-cancel-failed';
@@ -253,7 +255,7 @@ async function deleteAccount() {
       }
     } catch (error) {
       if (error.code === 'booking-cancel-failed') throw error;
-      const failure = new Error('Não foi possível concluir o cancelamento e o aviso ao dono. A conta foi mantida. Tente novamente.');
+      const failure = new Error('A conexão com o Apps Script falhou. A conta foi mantida. Verifique a conexão e tente novamente.');
       failure.code = 'booking-cancel-failed';
       throw failure;
     }
@@ -609,7 +611,15 @@ const GoogleAgenda = {
 
   async cancelarNaExclusao(booking) {
     if (!this.ativa()) return { ok: false, skipped: true };
-    return this._post({ action: 'cancel-account-deletion', bookingId: booking.id });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const result = await this._post({ action: 'cancel-account-deletion', bookingId: booking.id });
+        if (result.stage !== 'busy' || attempt === 1) return result;
+      } catch (error) {
+        if (attempt === 1 || (error.code && error.code.startsWith('auth/'))) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
   },
 
   // Só apaga o evento, sem e-mail (usado ao excluir a conta).

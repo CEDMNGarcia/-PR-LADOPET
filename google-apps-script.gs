@@ -3,7 +3,7 @@
  * Antes de publicar, troque CALENDAR_ID pelo ID da agenda do cliente.
  */
 
-const VERSION = 'v5-account-deletion-diagnostics';
+const VERSION = 'v7-account-deletion-retry';
 const FIREBASE_PROJECT_ID = 'ladopet-ce76e';
 const FIREBASE_API_KEY = 'AIzaSyANJZmf7wdhOUBeOHkv7jGJoOiX9ymyoEo';
 const CALENDAR_ID = 'primary'; // ou o ID da agenda da loja
@@ -56,10 +56,19 @@ function doPost(e) {
 
     if (body.action === 'cancel-account-deletion') {
       if (!body.bookingId) throw new Error('ID do agendamento ausente.');
-      const booking = firestoreDocument_('agendamentos', body.bookingId, body.firebaseIdToken);
-      if (booking.userId !== uid) throw new Error('Agendamento não pertence à conta autenticada.');
-      booking.id = body.bookingId;
-      return json_(cancelForAccountDeletion_(booking, body.firebaseIdToken));
+      const lock = LockService.getScriptLock();
+      if (!lock.tryLock(30000)) return json_({ ok: false, stage: 'busy' });
+      try {
+        const booking = firestoreDocument_('agendamentos', body.bookingId, body.firebaseIdToken);
+        if (booking.userId !== uid) throw new Error('Agendamento não pertence à conta autenticada.');
+        booking.id = body.bookingId;
+        return json_(cancelForAccountDeletion_(booking, body.firebaseIdToken));
+      } catch (error) {
+        Logger.log('Falha ao processar a reserva na exclusão: ' + error.message);
+        return json_({ ok: false, stage: 'booking' });
+      } finally {
+        lock.releaseLock();
+      }
     }
 
     if (body.action === 'cancel') {
@@ -399,10 +408,12 @@ function cancelForAccountDeletion_(booking, idToken) {
     Logger.log('Falha ao remover evento na exclusão: ' + error.message);
     return { ok: false, stage: 'calendar' };
   }
-  if (booking.accountDeletionNotifiedAt) return { ok: true, emailEnviado: true };
+  const properties = PropertiesService.getScriptProperties();
+  const receiptKey = 'accountDeleteNotice:' + booking.id;
+  if (booking.accountDeletionNotifiedAt || properties.getProperty(receiptKey)) return { ok: true, emailEnviado: true };
 
   try {
-    const recipient = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL') ||
+    const recipient = properties.getProperty('OWNER_EMAIL') ||
       Session.getEffectiveUser().getEmail();
     if (!recipient) throw new Error('Configure OWNER_EMAIL para avisar o dono.');
     MailApp.sendEmail({
@@ -427,6 +438,16 @@ function cancelForAccountDeletion_(booking, idToken) {
   }
 
   // Registra o envio enquanto a reserva ainda existe para evitar novo aviso em uma tentativa repetida.
+  try {
+    properties.setProperty(receiptKey, new Date().toISOString());
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const receipts = properties.getProperties();
+    Object.keys(receipts).forEach(function (key) {
+      if (key.indexOf('accountDeleteNotice:') === 0 && Date.parse(receipts[key]) < cutoff) properties.deleteProperty(key);
+    });
+  } catch (error) {
+    Logger.log('Aviso enviado, mas não foi possível guardar o recibo local.');
+  }
   const url = 'https://firestore.googleapis.com/v1/projects/' + FIREBASE_PROJECT_ID +
     '/databases/(default)/documents/agendamentos/' + encodeURIComponent(booking.id) +
     '?updateMask.fieldPaths=accountDeletionNotifiedAt';

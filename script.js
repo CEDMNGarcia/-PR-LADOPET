@@ -242,8 +242,17 @@ async function deleteAccount() {
   for (const booking of futureBookings) {
     try {
       const result = await GoogleAgenda.cancelarNaExclusao(booking);
-      if (!result || !result.ok) throw new Error('Falha ao cancelar ou avisar o dono.');
+      if (!result || !result.ok) {
+        const messages = {
+          calendar: 'Não foi possível remover um evento da Agenda do Google. A conta foi mantida. Tente novamente.',
+          email: 'O evento foi removido, mas o aviso por e-mail falhou. Confira OWNER_EMAIL e a autorização do Apps Script e tente novamente.',
+        };
+        const failure = new Error(messages[result && result.stage] || 'O Apps Script não confirmou o cancelamento. A conta foi mantida. Tente novamente.');
+        failure.code = 'booking-cancel-failed';
+        throw failure;
+      }
     } catch (error) {
+      if (error.code === 'booking-cancel-failed') throw error;
       const failure = new Error('Não foi possível concluir o cancelamento e o aviso ao dono. A conta foi mantida. Tente novamente.');
       failure.code = 'booking-cancel-failed';
       throw failure;
@@ -562,7 +571,7 @@ const GoogleAgenda = {
       // "text/plain" evita o preflight de CORS que o Apps Script não responde
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ ...body, firebaseIdToken }),
-    }, 15000);
+    }, body.action === 'cancel-account-deletion' ? 60000 : 15000);
   },
 
   // Retorna [{ title, allDay, start:'HH:MM', end:'HH:MM' }] para a data.

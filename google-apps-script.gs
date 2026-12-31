@@ -3,7 +3,7 @@
  * Antes de publicar, troque CALENDAR_ID pelo ID da agenda do cliente.
  */
 
-const VERSION = 'v4-account-deletion-notice';
+const VERSION = 'v5-account-deletion-diagnostics';
 const FIREBASE_PROJECT_ID = 'ladopet-ce76e';
 const FIREBASE_API_KEY = 'AIzaSyANJZmf7wdhOUBeOHkv7jGJoOiX9ymyoEo';
 const CALENDAR_ID = 'primary'; // ou o ID da agenda da loja
@@ -55,7 +55,10 @@ function doPost(e) {
     }
 
     if (body.action === 'cancel-account-deletion') {
-      const booking = bookingContext_(body.bookingId, uid, body.firebaseIdToken);
+      if (!body.bookingId) throw new Error('ID do agendamento ausente.');
+      const booking = firestoreDocument_('agendamentos', body.bookingId, body.firebaseIdToken);
+      if (booking.userId !== uid) throw new Error('Agendamento não pertence à conta autenticada.');
+      booking.id = body.bookingId;
       return json_(cancelForAccountDeletion_(booking, body.firebaseIdToken));
     }
 
@@ -390,13 +393,19 @@ function cancelForAccountDeletion_(booking, idToken) {
   if (start.getTime() <= Date.now()) return { ok: true, ignorado: true };
 
   booking.eventId = booking.gcalEventId || '';
-  cancelEvent_(booking);
+  try {
+    cancelEvent_(booking);
+  } catch (error) {
+    Logger.log('Falha ao remover evento na exclusão: ' + error.message);
+    return { ok: false, stage: 'calendar' };
+  }
   if (booking.accountDeletionNotifiedAt) return { ok: true, emailEnviado: true };
 
-  const recipient = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL') ||
-    Session.getEffectiveUser().getEmail();
-  if (!recipient) throw new Error('Configure OWNER_EMAIL para avisar o dono.');
-  MailApp.sendEmail({
+  try {
+    const recipient = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL') ||
+      Session.getEffectiveUser().getEmail();
+    if (!recipient) throw new Error('Configure OWNER_EMAIL para avisar o dono.');
+    MailApp.sendEmail({
     to: recipient,
     subject: 'Agendamento cancelado após pedido de exclusão de conta - ' + (booking.dogName || 'Pet'),
     body: [
@@ -411,20 +420,28 @@ function cancelForAccountDeletion_(booking, idToken) {
       'Horário: ' + booking.time,
     ].join('\n'),
     name: SHOP_NAME,
-  });
+    });
+  } catch (error) {
+    Logger.log('Falha no aviso de exclusão: ' + error.message);
+    return { ok: false, stage: 'email' };
+  }
 
   // Registra o envio enquanto a reserva ainda existe para evitar novo aviso em uma tentativa repetida.
   const url = 'https://firestore.googleapis.com/v1/projects/' + FIREBASE_PROJECT_ID +
     '/databases/(default)/documents/agendamentos/' + encodeURIComponent(booking.id) +
     '?updateMask.fieldPaths=accountDeletionNotifiedAt';
-  const response = UrlFetchApp.fetch(url, {
-    method: 'patch',
-    headers: { Authorization: 'Bearer ' + idToken },
-    contentType: 'application/json',
-    payload: JSON.stringify({ fields: { accountDeletionNotifiedAt: { timestampValue: new Date().toISOString() } } }),
-    muteHttpExceptions: true,
-  });
-  if (response.getResponseCode() !== 200) Logger.log('Aviso enviado, mas não foi possível registrar o envio.');
+  try {
+    const response = UrlFetchApp.fetch(url, {
+      method: 'patch',
+      headers: { Authorization: 'Bearer ' + idToken },
+      contentType: 'application/json',
+      payload: JSON.stringify({ fields: { accountDeletionNotifiedAt: { timestampValue: new Date().toISOString() } } }),
+      muteHttpExceptions: true,
+    });
+    if (response.getResponseCode() !== 200) Logger.log('Aviso enviado, mas não foi possível registrar o envio.');
+  } catch (error) {
+    Logger.log('Aviso enviado, mas não foi possível registrar o envio.');
+  }
   return { ok: true, emailEnviado: true };
 }
 

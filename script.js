@@ -203,6 +203,63 @@ function isLoggedIn() {
   return !!getCurrentUser();
 }
 
+function normalizeBrazilPhone(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) digits = digits.slice(2);
+  return /^\d{10,11}$/.test(digits) ? '+55' + digits : '';
+}
+
+let phonePromptPromise = null;
+function promptForPhone() {
+  const user = getCurrentUser();
+  if (!user) return Promise.resolve(false);
+  if (normalizeBrazilPhone(user.phone)) return Promise.resolve(true);
+  if (phonePromptPromise) return phonePromptPromise;
+  phonePromptPromise = new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'reauth-dialog';
+    dialog.innerHTML = '<form><h2>Seu WhatsApp</h2><p>Informe seu telefone com DDD para o contato sobre agendamentos.</p>' +
+      '<label>Telefone / WhatsApp<input type="tel" autocomplete="tel" placeholder="(11) 90000-0000" required></label>' +
+      '<p role="alert" hidden></p><div><button type="button">Agora não</button> <button type="submit">Salvar</button></div></form>';
+    document.body.appendChild(dialog);
+    const form = dialog.querySelector('form');
+    const input = form.querySelector('input');
+    const error = form.querySelector('[role="alert"]');
+    const finish = (saved) => {
+      dialog.close();
+      dialog.remove();
+      resolve(saved);
+    };
+    form.querySelector('[type="button"]').addEventListener('click', () => finish(false));
+    dialog.addEventListener('cancel', (event) => { event.preventDefault(); finish(false); });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const phone = normalizeBrazilPhone(input.value);
+      if (!phone) {
+        error.textContent = 'Informe um telefone válido com DDD.';
+        error.hidden = false;
+        return;
+      }
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      try {
+        const result = await updateUser({ phone });
+        if (!result.ok) throw new Error(result.error);
+        finish(true);
+        onAuthChanged();
+        showToast('WhatsApp salvo.');
+      } catch (failure) {
+        error.textContent = 'Não foi possível salvar o telefone. Tente novamente.';
+        error.hidden = false;
+        submit.disabled = false;
+      }
+    });
+    dialog.showModal();
+    input.focus();
+  }).finally(() => { phonePromptPromise = null; });
+  return phonePromptPromise;
+}
+
 // Atualiza os dados do usuário logado (nome, e-mail, telefone).
 async function updateUser(patch) {
   const user = getCurrentUser();
@@ -391,9 +448,6 @@ const GoogleLogin = {
       showToast(`Bem-vindo(a), ${result.user.name.split(' ')[0]}! 🐾`);
       onAuthChanged();
       if (result.firestoreWarning) showToast('Login feito, mas os dados não carregaram. Confira se o Firestore e as regras foram publicados.');
-      if (!result.user.phone) {
-        showToast('Dica: complete seu WhatsApp em "Minha conta" para agilizar o contato.');
-      }
       runPendingAfterAuth();
     } catch (e) {
       console.warn(e);
@@ -459,6 +513,7 @@ async function deleteDog(dogId) {
 async function createBooking({ serviceId, dogId, date, time }) {
   const user = getCurrentUser();
   if (!user) return { ok: false, error: 'Faça login para agendar.' };
+  if (!normalizeBrazilPhone(user.phone)) return { ok: false, error: 'Informe seu WhatsApp antes de agendar.' };
 
   const service = SERVICES.find((s) => s.id === serviceId);
   if (!service) return { ok: false, error: 'Serviço inválido.' };
@@ -1067,6 +1122,7 @@ const Booking = {
       showToast('Crie sua conta para finalizar o agendamento.');
       return;
     }
+    if (!await promptForPhone()) return;
 
     // 2. Precisa ter um pet selecionado.
     const dogs = loadDogs();
@@ -1224,12 +1280,12 @@ async function handleRegister(e) {
 
   const name = form.name.value.trim();
   const email = form.email.value.trim();
-  const phone = form.phone.value.trim();
+  const phone = normalizeBrazilPhone(form.phone.value);
   const password = form.password.value;
   const password2 = form.password2.value;
 
   if (!name || !email || !phone || !password) {
-    return showFormError(errorEl, 'Preencha todos os campos.');
+    return showFormError(errorEl, 'Preencha os campos e informe um telefone válido com DDD.');
   }
   if (password.length < 6) {
     return showFormError(errorEl, 'A senha deve ter pelo menos 6 caracteres.');
@@ -1284,7 +1340,8 @@ async function handleLogin(e) {
   runPendingAfterAuth();
 }
 
-function runPendingAfterAuth() {
+async function runPendingAfterAuth() {
+  if (firestoreReady) await promptForPhone();
   if (typeof pendingAfterAuth === 'function') {
     const fn = pendingAfterAuth;
     pendingAfterAuth = null;

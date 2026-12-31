@@ -287,7 +287,13 @@ async function deleteAccount() {
   if (!user) return;
   const authUser = firebaseAuth.currentUser;
   if (!authUser) throw new Error('Entre novamente para confirmar a exclusão.');
-  await reauthenticateForDeletion(authUser);
+  const tokenInfo = await authUser.getIdTokenResult();
+  const signedInAt = Date.parse(tokenInfo.authTime);
+  const sessionAge = Date.now() - signedInAt;
+  // O Firebase exige login recente para excluir a conta.
+  if (!Number.isFinite(sessionAge) || sessionAge < 0 || sessionAge > 2 * 60 * 1000) {
+    await reauthenticateForDeletion(authUser);
+  }
 
   const [ownedPets, ownedBookings, ownedSlots] = await Promise.all([
     firestore.collection('pets').where('ownerId', '==', user.id).get(),

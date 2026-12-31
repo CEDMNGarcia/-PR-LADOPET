@@ -3,88 +3,157 @@
  * Antes de publicar, troque CALENDAR_ID pelo ID da agenda do cliente.
  */
 
-const VERSION = 'v1-calendar-only';
+const VERSION = 'v3-calendar-owner-email';
 const FIREBASE_PROJECT_ID = 'ladopet-ce76e';
 const FIREBASE_API_KEY = 'AIzaSyANJZmf7wdhOUBeOHkv7jGJoOiX9ymyoEo';
-const CALENDAR_ID = 'COLE_O_ID_DA_AGENDA_AQUI'; // ou 'primary'
+const CALENDAR_ID = 'primary'; // ou o ID da agenda da loja
 const TIMEZONE = 'America/Sao_Paulo';
 const SHOP_NAME = 'Lá no Pet';
 const SHOP_ADDRESS = 'Avenida dos Ingás, 298 - Polvilho, Portal Ipês III, Cajamar - SP';
 
 function doGet(e) {
   const action = e && e.parameter ? e.parameter.action : '';
+
   try {
-    if (action === 'busy') return json_(getBusy_(String(e.parameter.date || '')));
-    if (action === 'config') return json_(diagnostico_());
-    return json_({ ok: true, version: VERSION, message: 'Agenda API ativa' });
+    if (action === 'busy') {
+      return json_(getBusy_(String(e.parameter.date || '')));
+    }
+
+    if (action === 'config') {
+      return json_(diagnostico_());
+    }
+
+    return json_({
+      ok: true,
+      version: VERSION,
+      message: 'Agenda API ativa',
+    });
   } catch (error) {
-    return json_({ ok: false, error: error.message || String(error) });
+    return json_({
+      ok: false,
+      error: error.message || String(error),
+    });
   }
 }
 
 function doPost(e) {
   try {
-    if (!e || !e.postData || !e.postData.contents) throw new Error('Corpo da solicitação vazio.');
+    if (!e || !e.postData || !e.postData.contents) {
+      throw new Error('Corpo da solicitação vazio.');
+    }
+
     const body = JSON.parse(e.postData.contents);
     const uid = verifyFirebaseToken_(body.firebaseIdToken);
 
     if (body.action === 'create') {
-      const booking = bookingContext_(body.bookingId, uid, body.firebaseIdToken);
+      const booking = bookingContext_(
+        body.bookingId,
+        uid,
+        body.firebaseIdToken
+      );
       return json_(createEvent_(booking));
     }
+
     if (body.action === 'cancel') {
-      const booking = bookingContext_(body.bookingId, uid, body.firebaseIdToken);
+      const booking = bookingContext_(
+        body.bookingId,
+        uid,
+        body.firebaseIdToken
+      );
       booking.eventId = booking.gcalEventId || '';
       return json_(cancelEvent_(booking));
     }
+
     throw new Error('Ação desconhecida.');
   } catch (error) {
     Logger.log('Falha na integração: ' + (error.stack || error));
-    return json_({ ok: false, error: error.message || String(error) });
+    return json_({
+      ok: false,
+      error: error.message || String(error),
+    });
   }
 }
 
-// Execute uma vez no editor para liberar as permissões necessárias desta conta.
+// Execute uma vez no editor para autorizar Calendar e chamadas externas.
 function AUTORIZAR_INTEGRACOES() {
-  UrlFetchApp.fetch('https://www.googleapis.com', { muteHttpExceptions: true });
+  UrlFetchApp.fetch('https://www.googleapis.com', {
+    muteHttpExceptions: true,
+  });
+
   const calendar = getCalendar_();
-  Logger.log('Autorizado. Agenda: ' + calendar.getName());
+  const emailQuota = MailApp.getRemainingDailyQuota();
+  Logger.log('Autorizado. Agenda: ' + calendar.getName() + '. Cota de destinatários: ' + emailQuota);
   return 'Autorizado: ' + calendar.getName();
 }
 
 function diagnostico_() {
   const calendar = getCalendar_();
-  return { ok: true, version: VERSION, agendaEmUso: calendar.getName(), calendarIdEncontrado: true };
+
+  return {
+    ok: true,
+    version: VERSION,
+    agendaEmUso: calendar.getName(),
+    calendarIdEncontrado: true,
+  };
 }
 
 function verifyFirebaseToken_(idToken) {
-  if (!idToken) throw new Error('Token Firebase ausente. Entre novamente no site.');
+  return lookupFirebaseUser_(idToken).localId;
+}
+
+function lookupFirebaseUser_(idToken) {
+  if (!idToken) {
+    throw new Error('Token Firebase ausente. Entre novamente no site.');
+  }
+
   const response = UrlFetchApp.fetch(
-    'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(FIREBASE_API_KEY),
+    'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' +
+      encodeURIComponent(FIREBASE_API_KEY),
     {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify({ idToken: idToken }),
       muteHttpExceptions: true,
-    },
+    }
   );
+
   const data = JSON.parse(response.getContentText() || '{}');
-  if (response.getResponseCode() !== 200 || !data.users || !data.users.length) {
+
+  if (
+    response.getResponseCode() !== 200 ||
+    !data.users ||
+    !data.users.length
+  ) {
     throw new Error('Sessão Firebase inválida ou expirada. Entre novamente.');
   }
-  return data.users[0].localId;
+
+  return data.users[0];
 }
 
 function bookingContext_(bookingId, uid, idToken) {
-  if (!bookingId) throw new Error('ID do agendamento ausente.');
-  const booking = firestoreDocument_('agendamentos', bookingId, idToken);
-  if (booking.userId !== uid) throw new Error('Agendamento não pertence à conta autenticada.');
+  if (!bookingId) {
+    throw new Error('ID do agendamento ausente.');
+  }
+
+  const booking = firestoreDocument_(
+    'agendamentos',
+    bookingId,
+    idToken
+  );
+
+  if (booking.userId !== uid) {
+    throw new Error('Agendamento não pertence à conta autenticada.');
+  }
+
   const firebaseUser = lookupFirebaseUser_(idToken);
-  // A reserva guarda um retrato dos dados de contato. Isso permite criar
-  // o evento mesmo se o perfil antigo do usuário estiver ausente no Firestore.
+  // Alguns usuários antigos não têm documento usuarios/{uid}; nesse caso,
+  // use o retrato de contato salvo na reserva e os dados do Firebase Auth.
   const profile = firestoreDocumentOptional_('usuarios', uid, idToken) || {};
   const pet = firestoreDocument_('pets', booking.dogId, idToken);
-  if (pet.ownerId !== uid) throw new Error('Pet não pertence à conta autenticada.');
+
+  if (pet.ownerId !== uid) {
+    throw new Error('Pet não pertence à conta autenticada.');
+  }
 
   return Object.assign({}, booking, {
     id: bookingId,
@@ -100,21 +169,6 @@ function bookingContext_(bookingId, uid, idToken) {
     petWeight: pet.weight || '',
     petNotes: pet.notes || '',
   });
-}
-
-function firestoreDocument_(collection, id, idToken) {
-  const url = 'https://firestore.googleapis.com/v1/projects/' + FIREBASE_PROJECT_ID +
-    '/databases/(default)/documents/' + collection + '/' + encodeURIComponent(id);
-  const response = UrlFetchApp.fetch(url, {
-    headers: { Authorization: 'Bearer ' + idToken },
-    muteHttpExceptions: true,
-  });
-  const data = JSON.parse(response.getContentText() || '{}');
-  if (response.getResponseCode() !== 200) {
-    const message = data.error && data.error.message ? data.error.message : response.getResponseCode();
-    throw new Error('Firestore não autorizou a leitura de ' + collection + ': ' + message);
-  }
-  return decodeFields_(data.fields || {});
 }
 
 function firestoreDocumentOptional_(collection, id, idToken) {
@@ -134,39 +188,109 @@ function firestoreDocumentOptional_(collection, id, idToken) {
   return decodeFields_(data.fields || {});
 }
 
+function firestoreDocument_(collection, id, idToken) {
+  const url =
+    'https://firestore.googleapis.com/v1/projects/' +
+    FIREBASE_PROJECT_ID +
+    '/databases/(default)/documents/' +
+    collection +
+    '/' +
+    encodeURIComponent(id);
+
+  const response = UrlFetchApp.fetch(url, {
+    headers: {
+      Authorization: 'Bearer ' + idToken,
+    },
+    muteHttpExceptions: true,
+  });
+
+  const data = JSON.parse(response.getContentText() || '{}');
+
+  if (response.getResponseCode() !== 200) {
+    const message =
+      data.error && data.error.message
+        ? data.error.message
+        : response.getResponseCode();
+
+    throw new Error(
+      'Firestore não autorizou a leitura de ' +
+        collection +
+        ': ' +
+        message
+    );
+  }
+
+  return decodeFields_(data.fields || {});
+}
+
 function decodeFields_(fields) {
   const result = {};
+
   Object.keys(fields).forEach(function (key) {
     result[key] = decodeValue_(fields[key]);
   });
+
   return result;
 }
 
 function decodeValue_(value) {
-  if (Object.prototype.hasOwnProperty.call(value, 'stringValue')) return value.stringValue;
-  if (Object.prototype.hasOwnProperty.call(value, 'integerValue')) return Number(value.integerValue);
-  if (Object.prototype.hasOwnProperty.call(value, 'doubleValue')) return Number(value.doubleValue);
-  if (Object.prototype.hasOwnProperty.call(value, 'booleanValue')) return value.booleanValue;
-  if (Object.prototype.hasOwnProperty.call(value, 'timestampValue')) return value.timestampValue;
-  if (Object.prototype.hasOwnProperty.call(value, 'nullValue')) return null;
-  if (value.mapValue) return decodeFields_(value.mapValue.fields || {});
-  if (value.arrayValue) return (value.arrayValue.values || []).map(decodeValue_);
+  if (Object.prototype.hasOwnProperty.call(value, 'stringValue')) {
+    return value.stringValue;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(value, 'integerValue')) {
+    return Number(value.integerValue);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(value, 'doubleValue')) {
+    return Number(value.doubleValue);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(value, 'booleanValue')) {
+    return value.booleanValue;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(value, 'timestampValue')) {
+    return value.timestampValue;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(value, 'nullValue')) {
+    return null;
+  }
+
+  if (value.mapValue) {
+    return decodeFields_(value.mapValue.fields || {});
+  }
+
+  if (value.arrayValue) {
+    return (value.arrayValue.values || []).map(decodeValue_);
+  }
+
   return null;
 }
 
 function createEvent_(booking) {
-  if (!booking.date || !booking.time) throw new Error('Data ou horário ausente no agendamento.');
+  if (!booking.date || !booking.time) {
+    throw new Error('Data ou horário ausente no agendamento.');
+  }
+
   const calendar = getCalendar_();
   const start = new Date(booking.date + 'T' + booking.time + ':00');
   const duration = Number(booking.duration) || 60;
   const end = new Date(start.getTime() + duration * 60000);
-  const conflicts = calendar.getEvents(start, end);
-  if (conflicts.length) return { ok: false, error: 'Esse horário está ocupado na agenda.' };
+
+  if (calendar.getEvents(start, end).length) {
+    return {
+      ok: false,
+      error: 'Esse horário está ocupado na agenda.',
+    };
+  }
 
   const service = booking.serviceName || 'Atendimento';
   const petName = booking.dogName || 'Pet';
   const ownerName = booking.userName || 'Tutor não informado';
   const phone = booking.userPhone || 'WhatsApp não informado';
+
   const description = [
     'Agendamento pelo site da ' + SHOP_NAME,
     '',
@@ -175,7 +299,10 @@ function createEvent_(booking) {
     'Data: ' + formatDate_(booking.date),
     'Horário: ' + booking.time,
     'Duração: ' + duration + ' minutos',
-    'Valor: ' + (booking.price == null ? 'A combinar' : 'R$ ' + Number(booking.price).toFixed(2).replace('.', ',')),
+    'Valor: ' +
+      (booking.price == null
+        ? 'A combinar'
+        : 'R$ ' + Number(booking.price).toFixed(2).replace('.', ',')),
     '',
     'TUTOR',
     'Nome: ' + ownerName,
@@ -194,48 +321,117 @@ function createEvent_(booking) {
     'Observações: ' + (booking.petNotes || 'Nenhuma'),
   ].join('\n');
 
-  const event = calendar.createEvent(service + ' - ' + petName + ' | ' + ownerName, start, end, {
-    description: description,
-    location: SHOP_ADDRESS,
-  });
-  return { ok: true, eventId: event.getId(), agendaEmUso: calendar.getName() };
+  const event = calendar.createEvent(
+    service + ' - ' + petName + ' | ' + ownerName,
+    start,
+    end,
+    {
+      description: description,
+      location: SHOP_ADDRESS,
+    }
+  );
+
+  // Uma falha no aviso não deve desfazer nem duplicar a reserva na agenda.
+  let emailEnviado = false;
+  try {
+    const recipient = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL') ||
+      Session.getEffectiveUser().getEmail();
+    if (!recipient) throw new Error('Configure OWNER_EMAIL nas propriedades do script.');
+    MailApp.sendEmail({
+      to: recipient,
+      subject: 'Novo agendamento - ' + petName + ' | ' + service,
+      body: description,
+      name: SHOP_NAME,
+    });
+    emailEnviado = true;
+  } catch (error) {
+    Logger.log('Evento criado, mas o aviso por e-mail falhou: ' + error.message);
+  }
+
+  return {
+    ok: true,
+    eventId: event.getId(),
+    agendaEmUso: calendar.getName(),
+    emailEnviado: emailEnviado,
+  };
 }
 
 function cancelEvent_(booking) {
-  if (!booking.eventId) return { ok: true, eventoApagado: false };
+  if (!booking.eventId) {
+    return {
+      ok: true,
+      eventoApagado: false,
+    };
+  }
+
   const event = getCalendar_().getEventById(booking.eventId);
-  if (event) event.deleteEvent();
-  return { ok: true, eventoApagado: !!event };
+
+  if (event) {
+    event.deleteEvent();
+  }
+
+  return {
+    ok: true,
+    eventoApagado: !!event,
+  };
 }
 
 function getBusy_(date) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Data inválida. Use AAAA-MM-DD.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error('Data inválida. Use AAAA-MM-DD.');
+  }
+
   const calendar = getCalendar_();
   const start = new Date(date + 'T00:00:00');
   const end = new Date(date + 'T23:59:59');
+
   const busy = calendar.getEvents(start, end).map(function (event) {
+    const allDay = event.isAllDayEvent();
+
     return {
-      allDay: event.isAllDayEvent(),
-      start: event.isAllDayEvent() ? '00:00' : Utilities.formatDate(event.getStartTime(), TIMEZONE, 'HH:mm'),
-      end: event.isAllDayEvent() ? '23:59' : Utilities.formatDate(event.getEndTime(), TIMEZONE, 'HH:mm'),
+      allDay: allDay,
+      start: allDay
+        ? '00:00'
+        : Utilities.formatDate(event.getStartTime(), TIMEZONE, 'HH:mm'),
+      end: allDay
+        ? '23:59'
+        : Utilities.formatDate(event.getEndTime(), TIMEZONE, 'HH:mm'),
     };
   });
-  return { ok: true, date: date, busy: busy };
+
+  return {
+    ok: true,
+    date: date,
+    busy: busy,
+  };
 }
 
 function getCalendar_() {
-  if (!CALENDAR_ID || CALENDAR_ID === 'primary') return CalendarApp.getDefaultCalendar();
+  if (!CALENDAR_ID || CALENDAR_ID === 'primary') {
+    return CalendarApp.getDefaultCalendar();
+  }
+
   const calendar = CalendarApp.getCalendarById(CALENDAR_ID);
-  if (!calendar) throw new Error('A conta que publicou o Apps Script não tem acesso ao ID de agenda configurado.');
+
+  if (!calendar) {
+    throw new Error(
+      'A conta que publicou o Apps Script não tem acesso ao ID de agenda configurado.'
+    );
+  }
+
   return calendar;
 }
 
 function formatDate_(date) {
   const parts = String(date).split('-');
-  return parts.length === 3 ? parts[2] + '/' + parts[1] + '/' + parts[0] : String(date);
+
+  return parts.length === 3
+    ? parts[2] + '/' + parts[1] + '/' + parts[0]
+    : String(date);
 }
 
 function json_(value) {
   return ContentService.createTextOutput(JSON.stringify(value))
     .setMimeType(ContentService.MimeType.JSON);
 }
+

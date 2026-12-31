@@ -3,7 +3,7 @@
  * Antes de publicar, troque CALENDAR_ID pelo ID da agenda do cliente.
  */
 
-const VERSION = 'v7-account-deletion-retry';
+const VERSION = 'v8-email-diagnostics';
 const FIREBASE_PROJECT_ID = 'ladopet-ce76e';
 const FIREBASE_API_KEY = 'AIzaSyANJZmf7wdhOUBeOHkv7jGJoOiX9ymyoEo';
 const CALENDAR_ID = 'primary'; // ou o ID da agenda da loja
@@ -99,8 +99,26 @@ function AUTORIZAR_INTEGRACOES() {
 
   const calendar = getCalendar_();
   const emailQuota = MailApp.getRemainingDailyQuota();
-  Logger.log('Autorizado. Agenda: ' + calendar.getName() + '. Cota de destinatários: ' + emailQuota);
+  Logger.log('Autorizado. Agenda: ' + calendar.getName() + '. Cota de destinatários: ' + emailQuota +
+    '. Destinatário dos avisos: ' + resolverEmailDono_());
   return 'Autorizado: ' + calendar.getName();
+}
+
+function resolverEmailDono_() {
+  const configured = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL');
+  const email = String(configured || Session.getEffectiveUser().getEmail() || '').trim();
+  if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) {
+    throw new Error('OWNER_EMAIL_INVALID');
+  }
+  return email;
+}
+
+function tipoFalhaEmail_(error) {
+  const message = String(error && error.message || error).toLowerCase();
+  if (/owner_email_invalid|invalid email|invalid recipient|endereço.*inválido|e-mail.*inválido/.test(message)) return 'recipient';
+  if (/quota|limit exceeded|cota|limite|too many/.test(message)) return 'quota';
+  if (/authoriz|permission|permiss|autoriz|scope/.test(message)) return 'authorization';
+  return 'other';
 }
 
 function diagnostico_() {
@@ -351,9 +369,7 @@ function createEvent_(booking) {
   // Uma falha no aviso não deve desfazer nem duplicar a reserva na agenda.
   let emailEnviado = false;
   try {
-    const recipient = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL') ||
-      Session.getEffectiveUser().getEmail();
-    if (!recipient) throw new Error('Configure OWNER_EMAIL nas propriedades do script.');
+    const recipient = resolverEmailDono_();
     MailApp.sendEmail({
       to: recipient,
       subject: 'Novo agendamento - ' + petName + ' | ' + service,
@@ -413,9 +429,7 @@ function cancelForAccountDeletion_(booking, idToken) {
   if (booking.accountDeletionNotifiedAt || properties.getProperty(receiptKey)) return { ok: true, emailEnviado: true };
 
   try {
-    const recipient = properties.getProperty('OWNER_EMAIL') ||
-      Session.getEffectiveUser().getEmail();
-    if (!recipient) throw new Error('Configure OWNER_EMAIL para avisar o dono.');
+    const recipient = resolverEmailDono_();
     MailApp.sendEmail({
     to: recipient,
     subject: 'Agendamento cancelado após pedido de exclusão de conta - ' + (booking.dogName || 'Pet'),
@@ -434,7 +448,7 @@ function cancelForAccountDeletion_(booking, idToken) {
     });
   } catch (error) {
     Logger.log('Falha no aviso de exclusão: ' + error.message);
-    return { ok: false, stage: 'email' };
+    return { ok: false, stage: 'email', reason: tipoFalhaEmail_(error) };
   }
 
   // Registra o envio enquanto a reserva ainda existe para evitar novo aviso em uma tentativa repetida.

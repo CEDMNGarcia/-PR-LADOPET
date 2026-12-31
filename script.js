@@ -243,9 +243,15 @@ async function deleteAccount() {
     try {
       const result = await GoogleAgenda.cancelarNaExclusao(booking);
       if (!result || !result.ok) {
+        const emailMessages = {
+          recipient: 'O evento foi removido. Configure um e-mail válido em OWNER_EMAIL nas propriedades do Apps Script e tente novamente.',
+          quota: 'O evento foi removido. A cota de e-mails do Google acabou. Tente novamente após a renovação da cota.',
+          authorization: 'O evento foi removido. Execute AUTORIZAR_INTEGRACOES no Apps Script e autorize o envio de e-mails.',
+          other: 'O evento foi removido, mas o Google não conseguiu enviar o e-mail. Consulte a execução do Apps Script e tente novamente.',
+        };
         const messages = {
           calendar: 'Não foi possível remover um evento da Agenda do Google. A conta foi mantida. Tente novamente.',
-          email: 'O evento foi removido, mas o aviso por e-mail falhou. Confira OWNER_EMAIL e a autorização do Apps Script e tente novamente.',
+          email: emailMessages[result && result.reason] || emailMessages.other,
           busy: 'A agenda está processando outra solicitação. A conta foi mantida. Tente novamente.',
           booking: 'Não foi possível consultar a reserva no Apps Script. Entre novamente e tente excluir a conta.',
         };

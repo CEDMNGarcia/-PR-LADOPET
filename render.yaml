@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: la-no-pet
+    runtime: static
+    buildCommand: mkdir -p dist && cp index.html script.js style.css dist/ && cp -R assets img dist/
+    staticPublishPath: ./dist

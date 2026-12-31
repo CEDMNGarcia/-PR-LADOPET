@@ -227,10 +227,67 @@ function bookingIsFuture(booking) {
   return `${booking.date}T${booking.time}:00` > now;
 }
 
+function reauthenticateForDeletion(authUser) {
+  const providers = authUser.providerData.map((provider) => provider.providerId);
+  if (providers.includes('google.com')) {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    return authUser.reauthenticateWithPopup(provider);
+  }
+  if (!providers.includes('password') || !authUser.email) {
+    return Promise.reject(new Error('Entre novamente para confirmar a exclusão.'));
+  }
+  return new Promise((resolve, reject) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'reauth-dialog';
+    dialog.innerHTML = '<form><h2>Confirmar exclusão</h2><p>Digite sua senha para continuar.</p>' +
+      '<input type="password" autocomplete="current-password" required aria-label="Senha">' +
+      '<p role="alert" hidden></p><div><button type="button">Cancelar</button> ' +
+      '<button type="submit">Confirmar</button></div></form>';
+    document.body.appendChild(dialog);
+    const form = dialog.querySelector('form');
+    const password = form.querySelector('input');
+    const errorText = form.querySelector('[role="alert"]');
+    const finish = (error) => {
+      password.value = '';
+      dialog.close();
+      dialog.remove();
+      if (error) reject(error);
+      else resolve();
+    };
+    form.querySelector('[type="button"]').addEventListener('click', () => finish(new Error('Confirmação cancelada.')));
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      finish(new Error('Confirmação cancelada.'));
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      try {
+        const credential = firebase.auth.EmailAuthProvider.credential(authUser.email, password.value);
+        password.value = '';
+        await authUser.reauthenticateWithCredential(credential);
+        finish();
+      } catch (error) {
+        errorText.textContent = firebaseAuthMessage(error);
+        errorText.hidden = false;
+        submit.disabled = false;
+        password.focus();
+      }
+    });
+    dialog.showModal();
+    password.focus();
+  });
+}
+
 // Exclui a conta após cancelar as reservas futuras e avisar o proprietário.
 async function deleteAccount() {
   const user = getCurrentUser();
   if (!user) return;
+  const authUser = firebaseAuth.currentUser;
+  if (!authUser) throw new Error('Entre novamente para confirmar a exclusão.');
+  await reauthenticateForDeletion(authUser);
 
   const [ownedPets, ownedBookings, ownedSlots] = await Promise.all([
     firestore.collection('pets').where('ownerId', '==', user.id).get(),
@@ -1400,18 +1457,26 @@ async function handleProfileSubmit(e) {
   showToast('Dados atualizados! ✅');
 }
 
-function handleDeleteAccount() {
+async function handleDeleteAccount() {
   if (!confirm('Excluir sua conta? Isso remove seu perfil, pets e agendamentos do Firebase.\n\nNão dá para desfazer.')) return;
-  deleteAccount().then(() => {
+  const button = document.getElementById('btnDeleteAccount');
+  button.disabled = true;
+  try {
+    await deleteAccount();
     closeAllModals();
     Booking.setBusyCacheDirty();
     onAuthChanged();
     showToast('Conta excluída. Para agendar de novo, crie uma conta nova.');
-  }).catch((error) => {
+  } catch (error) {
     console.error('Falha ao excluir conta', error);
-    showToast(error.code === 'auth/requires-recent-login' ? 'Entre novamente e tente excluir a conta de novo.' :
-      error.code === 'booking-cancel-failed' ? error.message : 'Não foi possível excluir todos os dados. Tente novamente.');
-  });
+    const canceled = error.message === 'Confirmação cancelada.' || error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request';
+    showToast(canceled ? 'Exclusão cancelada. Seus dados foram mantidos.' :
+      error.code === 'auth/user-mismatch' ? 'Confirme com a mesma conta usada no site.' :
+      error.code === 'auth/requires-recent-login' ? 'Entre novamente antes de excluir a conta.' :
+      error.code === 'booking-cancel-failed' ? error.message : 'Não foi possível concluir a exclusão. Tente novamente.');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderAccount() {

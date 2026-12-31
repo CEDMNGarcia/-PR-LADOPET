@@ -747,3 +747,17 @@ img.brand-mark { width: 52px; height: 52px; border-radius: 50%; background: none
 .gallery-grid { grid-auto-rows: 340px; }
 .about-media img { object-position: center top; }
 @media (max-width: 640px) { .gallery-grid { grid-auto-rows: 220px; } }
+:where(.reauth-dialog) {
+  width: min(360px, calc(100% - 32px));
+  border: 1px solid var(--verde-suave);
+  border-radius: 20px;
+  padding: 24px;
+  background: var(--cream);
+  color: var(--texto);
+}
+.reauth-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.reauth-dialog form { display: grid; gap: 12px; }
+.reauth-dialog input { width: 100%; padding: 10px; border: 1px solid var(--verde); border-radius: 8px; }
+.reauth-dialog button { padding: 9px 14px; border: 1px solid var(--verde); border-radius: 20px; cursor: pointer; }
+.reauth-dialog [type="submit"] { background: var(--verde-escuro); color: white; }
+.reauth-dialog [role="alert"] { color: #a12828; }

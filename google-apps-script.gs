@@ -3,7 +3,7 @@
  * Antes de publicar, troque CALENDAR_ID pelo ID da agenda do cliente.
  */
 
-const VERSION = 'v3-calendar-owner-email';
+const VERSION = 'v4-account-deletion-notice';
 const FIREBASE_PROJECT_ID = 'ladopet-ce76e';
 const FIREBASE_API_KEY = 'AIzaSyANJZmf7wdhOUBeOHkv7jGJoOiX9ymyoEo';
 const CALENDAR_ID = 'primary'; // ou o ID da agenda da loja
@@ -52,6 +52,11 @@ function doPost(e) {
         body.firebaseIdToken
       );
       return json_(createEvent_(booking));
+    }
+
+    if (body.action === 'cancel-account-deletion') {
+      const booking = bookingContext_(body.bookingId, uid, body.firebaseIdToken);
+      return json_(cancelForAccountDeletion_(booking, body.firebaseIdToken));
     }
 
     if (body.action === 'cancel') {
@@ -374,6 +379,53 @@ function cancelEvent_(booking) {
     ok: true,
     eventoApagado: !!event,
   };
+}
+
+function cancelForAccountDeletion_(booking, idToken) {
+  if (booking.status !== 'confirmado') return { ok: true, ignorado: true };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(booking.date || '') || !/^\d{2}:\d{2}$/.test(booking.time || '')) {
+    throw new Error('Data ou horário inválido no agendamento.');
+  }
+  const start = Utilities.parseDate(booking.date + ' ' + booking.time, TIMEZONE, 'yyyy-MM-dd HH:mm');
+  if (start.getTime() <= Date.now()) return { ok: true, ignorado: true };
+
+  booking.eventId = booking.gcalEventId || '';
+  cancelEvent_(booking);
+  if (booking.accountDeletionNotifiedAt) return { ok: true, emailEnviado: true };
+
+  const recipient = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL') ||
+    Session.getEffectiveUser().getEmail();
+  if (!recipient) throw new Error('Configure OWNER_EMAIL para avisar o dono.');
+  MailApp.sendEmail({
+    to: recipient,
+    subject: 'Agendamento cancelado após pedido de exclusão de conta - ' + (booking.dogName || 'Pet'),
+    body: [
+      'O cliente solicitou a exclusão da conta no site. O agendamento futuro foi cancelado.',
+      '',
+      'Tutor: ' + (booking.userName || 'Não informado'),
+      'WhatsApp: ' + (booking.userPhone || 'Não informado'),
+      'E-mail: ' + (booking.userEmail || 'Não informado'),
+      'Pet: ' + (booking.dogName || 'Não informado'),
+      'Serviço: ' + (booking.serviceName || 'Não informado'),
+      'Data: ' + formatDate_(booking.date),
+      'Horário: ' + booking.time,
+    ].join('\n'),
+    name: SHOP_NAME,
+  });
+
+  // Registra o envio enquanto a reserva ainda existe para evitar novo aviso em uma tentativa repetida.
+  const url = 'https://firestore.googleapis.com/v1/projects/' + FIREBASE_PROJECT_ID +
+    '/databases/(default)/documents/agendamentos/' + encodeURIComponent(booking.id) +
+    '?updateMask.fieldPaths=accountDeletionNotifiedAt';
+  const response = UrlFetchApp.fetch(url, {
+    method: 'patch',
+    headers: { Authorization: 'Bearer ' + idToken },
+    contentType: 'application/json',
+    payload: JSON.stringify({ fields: { accountDeletionNotifiedAt: { timestampValue: new Date().toISOString() } } }),
+    muteHttpExceptions: true,
+  });
+  if (response.getResponseCode() !== 200) Logger.log('Aviso enviado, mas não foi possível registrar o envio.');
+  return { ok: true, emailEnviado: true };
 }
 
 function getBusy_(date) {

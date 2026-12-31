@@ -14,6 +14,8 @@ O agendamento do site é salvo no Firestore e vira um evento na Agenda do Google
 
 O site envia o ID do agendamento e um token Firebase temporário. O Apps Script valida esse token e busca o agendamento e o pet no Firestore. O número do WhatsApp vem do perfil do tutor; peça ao cliente para preencher esse campo em **Minha conta**. Se o aviso por e-mail falhar, o evento permanece na agenda e a falha aparece nos registros do Apps Script.
 
+Ao solicitar a exclusão da conta, o site cancela somente as reservas confirmadas que ainda vão começar e envia um aviso ao dono para cada cancelamento. Se o cancelamento ou o aviso falhar, a conta é mantida para permitir nova tentativa. Eventos anteriores permanecem na agenda.
+
 ## Conferir
 
 Faça um agendamento de teste no site. Confira o evento na agenda configurada e o aviso na caixa de entrada ou no spam. Compromissos existentes na Agenda do Google também bloqueiam horários no site.

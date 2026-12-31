@@ -215,24 +215,40 @@ async function updateUser(patch) {
   return { ok: true, user: next };
 }
 
-// Exclui a conta atual: remove usuário, pets e agendamentos deste navegador.
+function bookingIsFuture(booking) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(booking.date || '') || !/^\d{2}:\d{2}$/.test(booking.time || '')) {
+    throw new Error('Data ou horário inválido em um agendamento.');
+  }
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: AGENDA.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date()).map((part) => [part.type, part.value]));
+  const now = `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+  return `${booking.date}T${booking.time}:00` > now;
+}
+
+// Exclui a conta após cancelar as reservas futuras e avisar o proprietário.
 async function deleteAccount() {
   const user = getCurrentUser();
   if (!user) return;
 
-  // Cancela os agendamentos futuros na Agenda do Google e avisa o
-  // proprietário por e-mail (melhor esforço — não trava a exclusão).
-  const meusAgendamentos = DB.list(DB_KEYS.bookings)
-    .filter((b) => b.userId === user.id && b.status === 'confirmado');
-  for (const b of meusAgendamentos) {
+  const [ownedPets, ownedBookings, ownedSlots] = await Promise.all([
+    firestore.collection('pets').where('ownerId', '==', user.id).get(),
+    firestore.collection('agendamentos').where('userId', '==', user.id).get(),
+    firestore.collection('horarios_reservados').where('ownerId', '==', user.id).get(),
+  ]);
+  const futureBookings = ownedBookings.docs.map((doc) => ({ id: doc.id, ...doc.data() }))
+    .filter((booking) => booking.status === 'confirmado' && bookingIsFuture(booking));
+  for (const booking of futureBookings) {
     try {
-      await GoogleAgenda.cancelarEvento(b, 'O cliente excluiu a conta no site.', user);
-    } catch (e) { /* segue */ }
+      const result = await GoogleAgenda.cancelarNaExclusao(booking);
+      if (!result || !result.ok) throw new Error('Falha ao cancelar ou avisar o dono.');
+    } catch (error) {
+      const failure = new Error('Não foi possível concluir o cancelamento e o aviso ao dono. A conta foi mantida. Tente novamente.');
+      failure.code = 'booking-cancel-failed';
+      throw failure;
+    }
   }
-
-  const ownedPets = await firestore.collection('pets').where('ownerId', '==', user.id).get();
-  const ownedBookings = await firestore.collection('agendamentos').where('userId', '==', user.id).get();
-  const ownedSlots = await firestore.collection('horarios_reservados').where('ownerId', '==', user.id).get();
   const refs = [firestore.collection('usuarios').doc(user.id), ...ownedPets.docs.map((d) => d.ref), ...ownedBookings.docs.map((d) => d.ref), ...ownedSlots.docs.map((d) => d.ref)];
   for (let i = 0; i < refs.length; i += 400) {
     const batch = firestore.batch();
@@ -580,6 +596,11 @@ const GoogleAgenda = {
     if (!this.ativa()) return { ok: false, skipped: true };
     if (!booking) return { ok: false, skipped: true };
     return this._post({ action: 'cancel', bookingId: booking.id, motivo: String(motivo || '').trim() });
+  },
+
+  async cancelarNaExclusao(booking) {
+    if (!this.ativa()) return { ok: false, skipped: true };
+    return this._post({ action: 'cancel-account-deletion', bookingId: booking.id });
   },
 
   // Só apaga o evento, sem e-mail (usado ao excluir a conta).
@@ -1363,7 +1384,8 @@ function handleDeleteAccount() {
     showToast('Conta excluída. Para agendar de novo, crie uma conta nova.');
   }).catch((error) => {
     console.error('Falha ao excluir conta', error);
-    showToast(error.code === 'auth/requires-recent-login' ? 'Entre novamente e tente excluir a conta de novo.' : 'Não foi possível excluir todos os dados. Tente novamente.');
+    showToast(error.code === 'auth/requires-recent-login' ? 'Entre novamente e tente excluir a conta de novo.' :
+      error.code === 'booking-cancel-failed' ? error.message : 'Não foi possível excluir todos os dados. Tente novamente.');
   });
 }
 
